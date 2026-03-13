@@ -1,138 +1,157 @@
-The `@react-term/web` package is the browser-side terminal implementation. It orchestrates `@react-term/core`'s parser and buffers with WebGL2/Canvas 2D rendering, Web Worker communication, input handling, accessibility, and addons.
-
-Source: [`packages/web/src/`](https://github.com/rahulpandita/react-term/tree/main/packages/web/src)
+The [`@react-term/web`](https://github.com/rahulpandita/react-term/tree/main/packages/web) package is the browser runtime for react-term. It orchestrates the core engine, workers, renderers, input handling, accessibility, and addons.
 
 ## WebTerminal
 
-[`WebTerminal`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/web-terminal.ts) is the main entry point. It is a plain class (not a React component) that takes an `HTMLElement` container and wires together the renderer, worker bridges, input handler, and accessibility manager.
+[`WebTerminal`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/web-terminal.ts) is the main entry point. It accepts an `HTMLElement` container and a `WebTerminalOptions` object, and manages the full terminal lifecycle.
 
-```ts
-const terminal = new WebTerminal(containerElement, {
-  cols: 80,
-  rows: 24,
-  fontSize: 14,
-  fontFamily: "'Menlo', monospace",
-  renderer: 'auto',      // 'auto' | 'webgl' | 'canvas2d'
-  renderMode: 'auto',    // 'auto' | 'offscreen' | 'main'
-  useWorker: true,
-  onData: (bytes) => ws.send(bytes),
-  onResize: ({ cols, rows }) => ws.send(`resize:${cols}x${rows}`),
-  onTitleChange: (title) => document.title = title,
-});
-
-terminal.write('Hello, World!\r\n');
-terminal.resize(120, 40);
-terminal.dispose();
-```
-
-**`WebTerminalOptions` reference:**
+### Constructor Options
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `cols` | `number` | `80` | Initial column count |
-| `rows` | `number` | `24` | Initial row count |
-| `fontSize` | `number` | `14` | Font size in pixels |
-| `fontFamily` | `string` | Menlo/DejaVu/Consolas | CSS font family |
+| `cols` | `number` | 80 | Initial column count |
+| `rows` | `number` | 24 | Initial row count |
+| `fontSize` | `number` | 14 | Font size in pixels |
+| `fontFamily` | `string` | Menlo/DejaVu/Consolas stack | Font family |
 | `theme` | `Partial(Theme)` | VS Code Dark+ | Color theme |
-| `scrollback` | `number` | `1000` | Max scrollback lines |
-| `devicePixelRatio` | `number` | `window.devicePixelRatio` | DPR for HiDPI |
-| `useWorker` | `boolean` | `true` when SAB available | Run VT parser in a Worker |
+| `scrollback` | `number` | 1000 | Scrollback line limit |
+| `useWorker` | `boolean` | `true` when SAB available | Run parser in Web Worker |
 | `renderer` | `'auto'\|'webgl'\|'canvas2d'` | `'auto'` | Renderer backend |
-| `renderMode` | `'auto'\|'offscreen'\|'main'` | `'auto'` | Where the render loop runs |
-| `onData` | `(data: Uint8Array) => void` | — | User input callback |
+| `renderMode` | `'auto'\|'offscreen'\|'main'` | `'auto'` | Render thread strategy |
+| `onData` | `(data: Uint8Array) => void` | — | PTY input callback |
 | `onResize` | `(size) => void` | — | Resize callback |
 | `onTitleChange` | `(title: string) => void` | — | OSC title change callback |
 
-## WorkerBridge
+### Write Data Flow
 
-[`WorkerBridge`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/worker-bridge.ts) manages the lifecycle of the parser Web Worker and routes data between the main thread and worker.
-
-When SAB is available, the worker writes parsed cells directly into the shared buffer. When SAB is unavailable, the worker serializes dirty rows and transfers them back as `ArrayBuffer` via structured clone.
-
-**Flow control** prevents unbounded memory growth when the PTY produces data faster than the worker can parse:
+The following sequence shows how PTY output moves from `WebTerminal.write()` through the worker pipeline to a rendered frame:
 
 ```mermaid
 sequenceDiagram
-  participant MT as Main Thread
-  participant WB as WorkerBridge
-  participant PW as Parser Worker
-  MT->>WB: write(bytes)
-  WB->>PW: postMessage({type:'write'}, [buffer])
-  Note over WB: pendingBytes += len
-  Note over WB: pause if > 500 KB
-  PW-->>WB: {type:'flush', bytesProcessed, cursor}
-  Note over WB: pendingBytes -= bytesProcessed
-  Note over WB: resume if < 100 KB
-  WB->>MT: onFlush(isAlternate)
+  participant App
+  participant WebTerminal
+  participant WorkerBridge
+  participant ParserWorker
+  participant SAB as SharedArrayBuffer
+  participant RenderWorker
+  participant Canvas
+
+  App->>WebTerminal: write(data)
+  WebTerminal->>WorkerBridge: write(data)
+  WorkerBridge->>ParserWorker: postMessage({type:'write', data})
+  ParserWorker->>SAB: setCell() + markDirty()
+  ParserWorker->>WorkerBridge: postMessage({type:'flush', cursor})
+  WorkerBridge->>WebTerminal: onFlush(isAlternate)
+  WebTerminal->>RenderWorker: updateCursor(cursor)
+  SAB->>RenderWorker: Atomics.load(dirtyRows)
+  RenderWorker->>Canvas: drawElementsInstanced()
 ```
 
-| Constant | Value | Description |
-|----------|-------|-------------|
-| `HIGH_WATERMARK` | 500 KB | Pause writes above this threshold |
-| `LOW_WATERMARK` | 100 KB | Resume writes below this threshold |
+## WorkerBridge
+
+[`WorkerBridge`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/worker-bridge.ts) manages the parser Web Worker:
+
+- **SAB mode** — sends the `SharedArrayBuffer` to the worker at init; the worker writes directly, no data transfer per flush
+- **Transferable fallback** — when SAB is unavailable, the worker transfers `ArrayBuffer` cell snapshots back via flush messages
+- **Flow control** — tracks `pendingBytes`; pauses at `HIGH_WATERMARK` (500 KB), resumes at `LOW_WATERMARK` (100 KB). Queues writes while paused.
 
 ## RenderBridge
 
-[`RenderBridge`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/render-bridge.ts) manages the render Web Worker. It transfers an `OffscreenCanvas` to the worker via `transferControlToOffscreen()`, then relays cursor, selection, theme, font, and resize updates as structured messages.
+[`RenderBridge`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/render-bridge.ts) manages the render Web Worker:
 
-Requires both SAB and `OffscreenCanvas` support. Falls back gracefully when unavailable.
+- Transfers an `OffscreenCanvas` to the worker at startup (one-time transfer)
+- Relays cursor and selection updates via `postMessage`
+- Handles configuration messages: theme, font, resize
+- Reports FPS from the worker via `onFps` callback
 
-**Messages sent to the render worker:**
+## InputHandler
 
-| Type | Payload | Purpose |
-|------|---------|--------|
-| `init` | canvas, sharedBuffer, cols, rows, theme, font | Start the render loop |
-| `update` | cursor, selection | Sync cursor/selection state |
-| `resize` | cols, rows, sharedBuffer | Handle terminal resize |
-| `theme` | theme | Update color theme |
-| `font` | fontSize, fontFamily | Update font settings |
-| `dispose` | — | Shut down the worker |
-
-## Renderers
-
-Both renderers implement the [`IRenderer`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/renderer.ts) interface: `attach`, `render`, `resize`, `setTheme`, `setSelection`, `setHighlights`, `getCellSize`, `dispose`.
-
-**Canvas2DRenderer** — universal fallback using the 2D canvas API. Draws backgrounds and glyphs row by row on each frame. Works in all browsers and in Workers via OffscreenCanvas.
-
-**WebGLRenderer** — high-performance backend using WebGL2 instanced rendering:
-- Two draw calls per frame: one for background quads, one for foreground glyphs
-- Alpha-only glyph texture atlas (`GlyphAtlas`) — color applied per-instance via shader multiplication
-- Cache key: `codepoint + bold + italic` — no duplication across colors
-- `drawElementsInstanced` for both passes
+[`InputHandler`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/input-handler.ts) listens to keyboard and pointer events on the canvas element. It translates key presses to VT sequences (matching the same key table as `@react-term/native`'s `KeyboardHandler`) and emits them via the `onData` callback.
 
 ## SharedWebGLContext
 
-[`SharedWebGLContext`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/shared-context.ts) allows multiple terminal panes to share a single WebGL2 context, bypassing Chrome's 16-context-per-page limit. Each registered pane provides its `CellGrid`, `CursorState`, and a viewport rectangle; the shared context uses `gl.viewport()` and `gl.scissor()` to render into the correct region of the canvas.
+For multi-pane layouts, `SharedWebGLContext` allows multiple `WebTerminal` instances to share a single `WebGLRenderingContext`. This bypasses Chrome's 16-context cap by using `gl.scissor()` and `gl.viewport()` to isolate each pane's draw area.
 
 ## Addons
 
-Addons extend `WebTerminal` functionality. Load them via `terminal.loadAddon(addon)`.
+Addons extend `WebTerminal` without modifying its core. Each addon implements the `ITerminalAddon` interface:
 
 ```ts
-import { SearchAddon, WebLinksAddon, FitAddon } from '`@react-term/web`';
-
-const searchAddon = new SearchAddon();
-terminal.loadAddon(searchAddon);
-
-// Find next occurrence (supports regex, case-sensitive, whole-word)
-const match = searchAddon.findNext('error', { regex: true });
-// → { row: 5, startCol: 12, endCol: 16 } or null
-
-searchAddon.findPrevious('error');
-searchAddon.clearSearch();
-
-const webLinksAddon = new WebLinksAddon((url) => window.open(url));
-terminal.loadAddon(webLinksAddon);
-// Links are highlighted on hover and opened on click
-
-const fitAddon = new FitAddon();
-terminal.loadAddon(fitAddon);
-fitAddon.fit();                     // Resize to container
-const dims = fitAddon.proposeDimensions(); // → { cols, rows } or null
+interface ITerminalAddon {
+  activate(terminal: WebTerminal): void;
+  dispose(): void;
+}
 ```
 
-**SearchAddon** ([`packages/web/src/addons/search.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/addons/search.ts)) — searches all visible rows using a `RegExp`. Matches are highlighted via `terminal.setHighlights()`. The current match is distinguished from all other matches.
+Load addons via the imperative handle:
 
-**WebLinksAddon** ([`packages/web/src/addons/web-links.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/addons/web-links.ts)) — detects `(redacted) and `https://` URLs in terminal output, highlights them on hover, and invokes a configurable handler on click (defaults to `window.open`).
+```ts
+const searchAddon = new SearchAddon();
+terminal.loadAddon(searchAddon);
+```
 
-**FitAddon** ([`packages/web/src/addons/fit.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/addons/fit.ts)) — calculates the largest `cols × rows` that fits inside the terminal's container element and resizes the terminal accordingly.
+### SearchAddon
+
+[`SearchAddon`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/addons/search.ts) provides regex-capable text search across the visible grid.
+
+```ts
+import { SearchAddon } from '`@react-term/web`';
+
+const search = new SearchAddon();
+terminal.loadAddon(search);
+
+// Find next match (wraps around)
+const match = search.findNext('error', { caseSensitive: false, regex: true });
+// match: { row, startCol, endCol } | null
+
+// Find previous match
+search.findPrevious('error');
+
+// Get all current matches
+const all = search.getMatches();
+
+// Clear highlights
+search.clearSearch();
+```
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `caseSensitive` | `false` | Case-sensitive matching |
+| `wholeWord` | `false` | Whole-word boundary matching |
+| `regex` | `false` | Treat query as a regular expression |
+
+### WebLinksAddon
+
+[`WebLinksAddon`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/addons/web-links.ts) detects `(redacted) and `https://` URLs in the terminal and makes them clickable.
+
+```ts
+import { WebLinksAddon } from '`@react-term/web`';
+
+// Default handler: window.open(url, '_blank')
+const links = new WebLinksAddon();
+terminal.loadAddon(links);
+
+// Custom handler
+const links = new WebLinksAddon((url) => {
+  myRouter.navigate(url);
+});
+```
+
+Trailing punctuation (`.`, `,`, `;`, etc.) is trimmed from detected URLs. The addon updates the cursor style to `pointer` when hovering over a link.
+
+### FitAddon
+
+[`FitAddon`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/addons/fit.ts) resizes the terminal to fill its container element.
+
+```ts
+import { FitAddon } from '`@react-term/web`';
+
+const fit = new FitAddon();
+terminal.loadAddon(fit);
+
+// Resize terminal to container
+fit.fit();
+
+// Or just get the proposed dimensions
+const dims = fit.proposeDimensions();
+// dims: { cols, rows } | null
+```

@@ -1,74 +1,92 @@
-react-term implements accessibility via a parallel DOM tree that mirrors terminal output for screen readers, using ARIA roles and a live region for announcements.
-
-Source: [`packages/web/src/accessibility.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/accessibility.ts)
+react-term provides screen reader support via a parallel DOM approach, keeping an off-screen ARIA tree synchronized with the visible terminal content.
 
 ## AccessibilityManager
 
-`AccessibilityManager` creates and maintains two hidden DOM structures alongside the terminal's `(canvas)` element:
-
-1. **ARIA grid** (`role="grid"`) — a `(div)` containing one child `(div role="row")` per terminal row, each populated with the row's text content. This gives screen readers a structured view of the full terminal output.
-2. **Live region** (`role="log"`, `aria-live="polite"`) — a `(div)` into which text announcements can be appended for screen reader broadcast.
-
-Both elements are visually hidden using absolute positioning, zero dimensions, and `clip-path: inset(50%)`. They are *not* `display: none` or `visibility: hidden`, which would cause screen readers to ignore them.
+[`AccessibilityManager`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/accessibility.ts) constructs and maintains an ARIA-annotated shadow DOM adjacent to the canvas element. It is instantiated by `WebTerminal` and updated after each render frame.
 
 ## ARIA Structure
 
-```html
+The accessibility tree consists of two elements injected into the terminal container:
 
-(div role="grid" aria-label="Terminal output" aria-readonly="true")
-  (div role="row" aria-posinset="1" aria-setsize="24")line 1 text(/div)
-  (div role="row" aria-posinset="2" aria-setsize="24")line 2 text(/div)
-  
-(/div)
+### Grid Container
 
+A `(div)` with `role="grid"`, `aria-label="Terminal output"`, and `aria-readonly="true"` contains one child `(div)` per terminal row. Each row carries:
 
-(div role="log" aria-live="polite" aria-relevant="additions")
-  <span>recent output chunk</span>
-(/div)
+| Attribute | Value |
+|-----------|-------|
+| `role` | `row` |
+| `aria-posinset` | Row number (1-based) |
+| `aria-setsize` | Total row count |
+
+Row elements are rebuilt when the terminal resizes. Row text content is updated only for dirty rows during each update cycle.
+
+### Live Region
+
+A separate `(div)` with `role="log"`, `aria-live="polite"`, and `aria-relevant="additions"` is used for announcements (e.g., bell, important output chunks). Up to 20 announcement `<span>` elements are retained; older entries are removed to prevent unbounded DOM growth.
+
+## Off-Screen Placement
+
+Both the grid container and live region are placed using a technique that keeps them accessible to screen readers while invisible to sighted users:
+
+```css
+position: absolute;
+width: 1px;
+height: 1px;
+overflow: hidden;
+opacity: 0;
+pointer-events: none;
+clip: rect(0 0 0 0);
+clip-path: inset(50%);
+white-space: nowrap;
 ```
 
-| ARIA attribute | Value | Purpose |
-|----------------|-------|---------|
-| `role="grid"` | — | Marks the container as a structured data table |
-| `aria-label` | `"Terminal output"` | Describes the grid to screen reader users |
-| `aria-readonly` | `"true"` | Indicates the grid is not editable |
-| `role="row"` | — | Each terminal row |
-| `aria-posinset` | row index (1-based) | Row position in the grid |
-| `aria-setsize` | total row count | Total number of rows |
-| `role="log"` | — | Announces additions to screen readers |
-| `aria-live` | `"polite"` or `"assertive"` | Priority for announcements |
+This is preferred over `display: none` or `visibility: hidden`, both of which remove elements from the accessibility tree entirely.
 
 ## Update Throttling
 
-The `update()` method is called after every render frame. It compares `isDirty(row)` flags from the `CellGrid` and updates only changed rows. Updates are throttled to **10 Hz** (100 ms minimum interval) to avoid excessive CPU usage:
+Updates are throttled to **10 Hz** (100 ms interval) to prevent excessive CPU usage on fast-scrolling terminals. The throttle works as follows:
+
+1. `update()` is called after each render frame.
+2. If no timer is pending, `performUpdate()` runs immediately and a 100 ms timer starts.
+3. If a timer is already pending, a flag is set. When the timer fires, if the flag is set, `update()` is called again.
+
+This ensures at most one DOM update per 100 ms without dropping the final update.
+
+## Row Text Extraction
+
+The `extractRowText()` helper reads codepoints from a `CellGrid` row and assembles a string, replacing codepoints ≤ 0x20 (space and control characters) with a plain space. Trailing whitespace is trimmed for cleaner screen reader output:
 
 ```ts
-accessibilityManager.update(); // safe to call every frame
+export function extractRowText(grid: CellGrid, row: number): string {
+  const cols = grid.cols;
+  let text = '';
+  for (let col = 0; col < cols; col++) {
+    const cp = grid.getCodepoint(row, col);
+    text += cp > 0x20 ? String.fromCodePoint(cp) : ' ';
+  }
+  return text.replace(/\s+$/, '');
+}
 ```
 
-If `update()` is called again while a throttle timer is pending, the call is coalesced — the pending timer will fire a second update after the interval.
-
-## Announcements
-
-Use `announce()` to broadcast arbitrary text to screen readers via the live region:
+## API
 
 ```ts
-accessibilityManager.announce('Connection established', 'polite');
-accessibilityManager.announce('Error: connection lost', 'assertive');
+class AccessibilityManager {
+  constructor(container: HTMLElement, grid: CellGrid, rows: number, cols: number)
+
+  // Trigger a throttled update of dirty rows
+  update(): void
+
+  // Announce text to screen readers
+  announce(text: string, priority?: 'polite' | 'assertive'): void
+
+  // Rebuild row elements after resize
+  setGrid(grid: CellGrid, rows: number, cols: number): void
+
+  dispose(): void
+}
 ```
 
-The live region retains the last 20 announcement spans; older spans are pruned to prevent unbounded DOM growth.
+## Enabling Accessibility
 
-## Resize Handling
-
-When the terminal is resized, call `setGrid()` to update the accessibility tree dimensions:
-
-```ts
-accessibilityManager.setGrid(newGrid, newRows, newCols);
-```
-
-Row elements are added or removed as needed, and `aria-posinset` / `aria-setsize` attributes are updated on all rows.
-
-## Text Extraction
-
-The `extractRowText(grid, row)` helper reads a row from a `CellGrid` and returns trimmed plain text. Trailing whitespace is stripped for cleaner screen reader output. Codepoints at or below `0x20` (space) are rendered as a space character.
+Accessibility support is built into `WebTerminal` and enabled automatically. No additional configuration is required. The manager is disposed when the terminal is disposed, removing both the grid container and live region from the DOM.
