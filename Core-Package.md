@@ -1,134 +1,199 @@
-The `@react-term/core` package provides the terminal data model: the SharedArrayBuffer-backed cell grid, the VT100/ANSI parser state machine, and the buffer management layer. It has no browser or React Native dependencies.
+The `@react-term/core` package ([`packages/core/`](https://github.com/rahulpandita/react-term/blob/main/packages/core/)) provides the foundational data structures and VT parser that power all rendering strategies. It has no DOM or browser dependencies and runs in any JavaScript environment — main thread, Web Worker, or Node.js.
 
-Source: [`packages/core/src/`](https://github.com/rahulpandita/react-term/tree/main/packages/core/src)
-
-## Component Relationships
+The diagram below shows how the four major components relate:
 
 ```mermaid
-classDiagram
-  class BufferSet {
-    +normal: Buffer
-    +alternate: Buffer
-    +active: Buffer
-    +scrollback: Uint32Array[]
-    +activateAlternate()
-    +activateNormal()
-    +scrollUpWithHistory()
-  }
-  class Buffer {
-    +grid: CellGrid
-    +cursor: CursorState
-    +scrollTop: number
-    +scrollBottom: number
-    +tabStops: Set
-    +saveCursor()
-    +restoreCursor()
-    +scrollUp()
-    +scrollDown()
-  }
-  class CellGrid {
-    +cols: number
-    +rows: number
-    +data: Uint32Array
-    +dirtyRows: Int32Array
-    +cursorData: Int32Array
-    +isShared: boolean
-    +setCell()
-    +markDirty()
-    +rotateUp()
-    +rotateDown()
-  }
-  class VTParser {
-    +write(bytes)
-  }
-  BufferSet o-- Buffer
-  Buffer o-- CellGrid
-  VTParser --> BufferSet
+flowchart LR
+  subgraph core ["`@react-term/core`"]
+    VTP["VTParser"] -->|writes cells| CG["CellGrid (SAB)"]
+    VTP -->|manages| BS["BufferSet"]
+    BS -->|holds| B1["Buffer (normal)"]
+    BS -->|holds| B2["Buffer (alternate)"]
+    B1 & B2 -->|wrap| CG
+  end
+  PTY["PTY / WebSocket"] -->|raw bytes| VTP
+  CG -->|shared memory| RW["Render Worker"]
 ```
 
 ## CellGrid
 
-[`CellGrid`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/cell-grid.ts) is the central data structure shared between the parser worker and the render worker via `SharedArrayBuffer`.
+[`packages/core/src/cell-grid.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/cell-grid.ts)
 
-### Cell Packing
+`CellGrid` is the central shared data structure. When `SharedArrayBuffer` is available (cross-origin isolation enabled), the backing buffer is a `SharedArrayBuffer` that both the parser worker and the render worker map into their address spaces — no serialisation, no copying.
 
-Each cell occupies two `Uint32` words (`CELL_SIZE = 2`):
+### Cell Packing Format
 
-| Bits | Word | Field |
+Each cell occupies exactly 2 × `Uint32` (`CELL_SIZE = 2`):
+
+| Word | Bits | Field |
 |------|------|-------|
-| 0–20 | 0 | Unicode codepoint |
-| 21 | 0 | Foreground is RGB |
-| 22 | 0 | Background is RGB |
-| 23–30 | 0 | Foreground palette index |
-| 0–7 | 1 | Background palette index |
-| 8 | 1 | Bold |
-| 9 | 1 | Italic |
-| 10 | 1 | Underline |
-| 11 | 1 | Strikethrough |
-| 14 | 1 | Inverse |
-| 15 | 1 | Wide character |
+| Word 0 | 0–20 | Unicode codepoint |
+| Word 0 | 21 | fg is RGB |
+| Word 0 | 22 | bg is RGB |
+| Word 0 | 23–30 | fg palette index |
+| Word 1 | 0–7 | bg palette index |
+| Word 1 | 8 | bold |
+| Word 1 | 9 | italic |
+| Word 1 | 10 | underline |
+| Word 1 | 11 | strikethrough |
+| Word 1 | 12–13 | underline style |
+| Word 1 | 14 | inverse |
+| Word 1 | 15 | wide character |
+
+Two exported constants represent the default blank cell, useful when writing cells directly without going through `setCell()`:
+
+```ts
+export const DEFAULT_CELL_W0 = 0x20 | (7 << 23); // space + default fg index 7
+export const DEFAULT_CELL_W1 = 0;                 // bg index 0, no attributes
+```
 
 ### Circular Row Buffer
 
-Scrolling rotates `rowOffsetData[0]` rather than copying rows. Logical row `r` maps to physical row `(r + rowOffset) % rows`. Full-screen scroll is O(1).
+Scrolling is O(1). Instead of copying rows, `CellGrid` maintains a single integer offset (`rowOffsetData[0]`) and maps every logical row through:
 
-### Dirty Rows
+```ts
+physicalRow(row: number): number {
+  const sum = row + this.rowOffsetData[0];
+  return sum >= this.rows ? sum - this.rows : sum;
+}
+```
 
-Dirty flags are stored as `Int32Array` so `Atomics` can be used for lock-free cross-worker signaling. `markDirty(row)` uses `Atomics.store`; `isDirty(row)` uses `Atomics.load`.
+The branch replaces a modulo operation and is measurably faster on V8 because `sum` is always in `[0, 2×rows)`. `rotateUp(n)` and `rotateDown(n)` apply the same branch-based arithmetic.
 
-### Cursor Data
+### Dirty Row Tracking
 
-The cursor is stored in the SAB at `cursorData`: `[row, col, visible, style]`. `setCursor()` and `getCursor()` use `Atomics` when the buffer is shared, allowing render workers to read cursor state without main-thread involvement.
-
-### Key Methods
+`dirtyRows` is a per-row `Int32Array` (backed by the SAB in shared mode). A render worker polls this array on each animation frame and redraws only the rows flagged `1`.
 
 | Method | Description |
 |--------|-------------|
-| `setCell(row, col, cp, fg, bg, attrs, fgIsRGB, bgIsRGB)` | Write a single cell |
-| `markDirty(row)` / `clearDirty(row)` | Atomic dirty flag management |
-| `markDirtyRange(from, to)` | Bulk dirty marking with release fence |
-| `rotateUp(n)` / `rotateDown(n)` | O(1) circular buffer scroll |
-| `copyRow(row)` / `pasteRow(row, src)` | Row copy for scrollback |
-| `setCursor(row, col, visible, style)` | Write cursor to SAB |
-| `extractText(grid, startRow, startCol, endRow, endCol)` | Text selection extraction |
+| `markDirty(row)` | Mark a single row dirty; uses `Atomics.store` in shared mode |
+| `markDirtyRange(from, to)` | `fill(1)` the range, then `Atomics.store` on the last row as a release fence |
+| `clearDirty(row)` | Clear the flag after rendering |
+| `markAllDirty()` | Mark every row dirty (used after resize or clear) |
+
+### Row Operations
+
+| Method | Description |
+|--------|-------------|
+| `clearRow(row)` | Fill with default cells **and** call `markDirty(row)` |
+| `clearRowRaw(row)` | Fill with default cells **without** marking dirty — caller is responsible for a subsequent batch `markDirtyRange` call |
+| `copyRow(row)` | Return a `Uint32Array` snapshot of the row |
+| `pasteRow(row, src)` | Overwrite a row from a snapshot and mark dirty |
+
+`clearRowRaw` is the hot-path variant. Scroll operations and `insertLines`/`deleteLines` call it inside a loop and defer all dirty notification to a single `markDirtyRange` at the end, reducing atomic traffic on the SAB.
+
+### Cursor in Shared Memory
+
+Cursor state is stored in `cursorData` (4 × `Int32` in the SAB) so the render worker can read it lock-free without any message passing:
+
+```ts
+cursorData layout: [row, col, visible (0/1), style (0=block, 1=underline, 2=bar)]
+```
+
+`setCursor()` uses `Atomics.store` for each field in shared mode; `getCursor()` uses `Atomics.load`.
+
+### RGB Color Storage
+
+`rgbColors` is a `Uint32Array` of 512 slots (256 fg + 256 bg) in the SAB. RGB colours are packed as `0x00RRGGBB`.
 
 ## Buffer
 
-[`Buffer`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/buffer.ts) wraps a `CellGrid` with cursor state and scroll-region management.
+[`packages/core/src/buffer.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/buffer.ts)
 
-- **`cursor`** — `CursorState` (row, col, visible, style, wrapPending)
-- **`scrollTop` / `scrollBottom`** — scroll region boundaries (0-based)
-- **`tabStops`** — `Set(number)` of custom tab stop columns; defaults to every 8 columns
-- **`saveCursor()` / `restoreCursor()`** — DECSC/DECRC cursor save and restore
-- **`scrollUp()` / `scrollDown()`** — scroll the active scroll region, using O(1) rotation for full-screen scroll and `copyWithin` for partial scroll regions
+`Buffer` wraps a `CellGrid` and adds the state a VT parser needs for one screen: cursor position, scroll region, and tab stops.
+
+| Member | Type | Description |
+|--------|------|-------------|
+| `grid` | `CellGrid` | The underlying cell data |
+| `cursor` | `CursorState` | Current cursor (row, col, visible, style, wrapPending) |
+| `scrollTop` | `number` | Top of the scroll region (default: 0) |
+| `scrollBottom` | `number` | Bottom of the scroll region (default: rows − 1) |
+| `tabStops` | `Set(number)` | Active tab stop column indices |
+
+### Scroll Operations
+
+Both `scrollUp()` and `scrollDown()` use a two-path strategy:
+
+- **Full-screen region** (`scrollTop === 0` and `scrollBottom === rows − 1`): O(1) via `rotateUp`/`rotateDown` — only the circular-buffer offset changes.
+- **Partial scroll region**: O(rows) `copyWithin` on physical offsets, then `clearRowRaw` + `markDirtyRange`.
+
+Both paths batch all dirty marking into a single `markDirtyRange` call after all row moves, minimising atomic operations on the SAB.
+
+### Cursor Save / Restore
+
+`saveCursor()` / `restoreCursor()` implement DECSC / DECRC by cloning the `CursorState` object.
 
 ## BufferSet
 
-`BufferSet` manages the normal and alternate screen buffers:
+[`packages/core/src/buffer.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/buffer.ts)
 
-- **`normal`** — primary screen with scrollback
-- **`alternate`** — full-screen apps (vim, htop); cleared on activation
-- **`active`** — reference to whichever is currently active
-- **`scrollback`** — array of `Uint32Array` rows, capped at `maxScrollback` (default 5000)
-- **`activateAlternate()` / `activateNormal()`** — switch between screens
-- **`scrollUpWithHistory()`** — scroll up, pushing the top row into scrollback when on the normal buffer
+`BufferSet` owns both the normal and alternate `Buffer` instances and routes scrollback storage.
+
+| Member | Description |
+|--------|-------------|
+| `normal` | Primary buffer used by most shell programs |
+| `alternate` | Full-screen alternate buffer (used by `vim`, `less`, etc.) |
+| `active` | Reference to whichever buffer is currently displayed |
+| `scrollback` | `Uint32Array[]` ring of saved rows |
+| `maxScrollback` | Maximum number of saved rows (default: 5 000) |
+
+`activateAlternate()` switches to the alternate buffer and clears it; `activateNormal()` switches back without clearing. `scrollUpWithHistory()` calls `active.scrollUp()` and pushes the evicted row into `scrollback` when on the normal buffer.
 
 ## VTParser
 
-[`VTParser`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/parser/index.ts) implements the Paul Williams VT100/ANSI state machine with a pre-computed 14×256 lookup table.
+[`packages/core/src/parser/index.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/parser/index.ts)
 
-Supported sequences include:
-- SGR: 16-color, 256-color, and RGB foreground/background; bold, italic, underline, strikethrough, inverse
-- Cursor control: absolute/relative positioning, save/restore (DECSC/DECRC), cursor visibility
-- Scroll regions: DECSTBM
-- Alternate buffer: `\x1b[?1049h` / `\x1b[?1049l`
-- Erase: ED, EL (line and screen erase)
-- DEC private modes: application cursor keys, autowrap
-- OSC: title change (`OSC 0`), hyperlinks
+`VTParser` is the VT100 / ANSI state machine. It processes raw bytes from a PTY or WebSocket and translates escape sequences into `CellGrid` writes and mode-flag updates.
 
-## Types
+### State Machine
 
-[`packages/core/src/types.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/types.ts) exports the shared type definitions:
+The parser uses a pre-computed transition table (`TABLE` from `./states`) to avoid branching on every byte. CSI parameters are collected into a pre-allocated `Int32Array(16)` to avoid garbage collection pressure.
+
+### Performance-Critical Operations
+
+**`insertLines(n)` and `deleteLines(n)`** were rewritten from O(n × H) allocating (repeated `copyRow`/`pasteRow`) to O(H) zero-allocation:
+
+```ts
+// Single O(H) pass with copyWithin
+for (let r = scrollBottom; r >= cursor.row + n; r--) {
+  const src = grid.rowStart(r - n);
+  const dst = grid.rowStart(r);
+  grid.data.copyWithin(dst, src, src + rowSize);
+}
+for (let r = cursor.row; r < cursor.row + n; r++) grid.clearRowRaw(r);
+grid.markDirtyRange(cursor.row, scrollBottom);
+```
+
+**`eraseCells` and `eraseChars`** write `DEFAULT_CELL_W0`/`DEFAULT_CELL_W1` directly into `grid.data` rather than calling `setCell()` per cell, eliminating per-cell `markDirty` overhead. One `markDirty(row)` call is issued at the end.
+
+**`eraseInDisplay`** batches all `clearRowRaw` calls and issues a single `markDirtyRange` for the affected row range instead of marking each row individually.
+
+**CSI REP (repeat preceding character, `0x62`)** is clamped to `cols × rows` to prevent a DoS attack from a sequence commanding a repeat count in the millions.
+
+### Terminal Modes
+
+| Flag | Escape / Mode | Description |
+|------|---------------|-------------|
+| `applicationCursorKeys` | DECCKM (mode 1) | Application vs. normal cursor keys |
+| `applicationKeypad` | DECKPAM/DECKPNM | Application keypad mode |
+| `bracketedPasteMode` | Mode 2004 | Wrap pasted text in `ESC[200~` / `ESC[201~` |
+| `mouseProtocol` | Modes 9/1000/1002/1003 | Mouse tracking protocol |
+| `mouseEncoding` | Mode 1006 | Mouse encoding (default or SGR) |
+| `sendFocusEvents` | Mode 1004 | Send focus-in/focus-out events |
+
+### Callbacks
+
+| Method | Signature | Description |
+|--------|-----------|-------------|
+| `setTitleChangeCallback` | `(cb: (title: string) => void) => void` | OSC 0/1/2 title changes |
+| `setOsc52Callback` | `(cb: (sel: string, data: string \| null) => void) => void` | OSC 52 clipboard read/write |
+| `setOsc4Callback` | `(cb: (index: number, spec: string \| null) => void) => void` | OSC 4 palette colour queries/sets |
+
+## Exported Types
+
+[`packages/core/src/types.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/types.ts)
+
+### `CursorState`
 
 ```ts
 interface CursorState {
@@ -136,27 +201,29 @@ interface CursorState {
   col: number;
   visible: boolean;
   style: 'block' | 'underline' | 'bar';
-  wrapPending: boolean;
+  wrapPending: boolean; // true after printing to last column; wrap deferred
 }
+```
 
+### `TerminalOptions`
+
+```ts
 interface TerminalOptions {
   cols: number;
   rows: number;
   scrollback: number;
   theme?: Theme;
 }
+```
 
-interface Theme {
-  foreground: string;
-  background: string;
-  cursor: string;
-  cursorAccent: string;
-  selectionBackground: string;
-  // 16 ANSI colors: black, red, green, yellow, blue, magenta, cyan, white
-  // and their bright variants
-}
+### `Theme`
 
+A full 16-colour palette plus cursor and selection colours. All values are CSS colour strings. The exported `DEFAULT_THEME` provides VS Code Dark+ colours.
+
+### `DirtyState`
+
+```ts
 enum DirtyState { NONE = 0, PARTIAL = 1, FULL = 2 }
 ```
 
-The default theme (`DEFAULT_THEME`) uses VS Code Dark+ colors.
+Used by render workers to communicate how much of the grid has changed since the last frame.
