@@ -1,92 +1,64 @@
-react-term provides screen reader support via a parallel DOM approach, keeping an off-screen ARIA tree synchronized with the visible terminal content.
+react-term provides screen reader support through a parallel ARIA DOM maintained alongside the canvas-based rendering.
 
 ## AccessibilityManager
 
-[`AccessibilityManager`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/accessibility.ts) constructs and maintains an ARIA-annotated shadow DOM adjacent to the canvas element. It is instantiated by `WebTerminal` and updated after each render frame.
+[`AccessibilityManager`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/accessibility.ts) creates an off-screen accessibility tree that mirrors the terminal's `CellGrid` content.
 
-## ARIA Structure
+### Structure
 
-The accessibility tree consists of two elements injected into the terminal container:
+Two elements are appended to the terminal's container:
 
-### Grid Container
+1. **Tree container** (`role="grid"`, `aria-label="Terminal output"`, `aria-readonly="true"`) — contains one `role="row"` element per terminal row, each with `aria-posinset` and `aria-setsize` attributes
+2. **Live region** (`role="log"`, `aria-live="polite"`, `aria-relevant="additions"`) — used for announcements such as bell events and new output
 
-A `(div)` with `role="grid"`, `aria-label="Terminal output"`, and `aria-readonly="true"` contains one child `(div)` per terminal row. Each row carries:
+Both elements are positioned off-screen using CSS clip techniques (`clip-path: inset(50%)`, `clip: rect(0 0 0 0)`) so they remain accessible to screen readers but invisible and non-interactive to sighted users.
 
-| Attribute | Value |
-|-----------|-------|
-| `role` | `row` |
-| `aria-posinset` | Row number (1-based) |
-| `aria-setsize` | Total row count |
+### Update Throttling
 
-Row elements are rebuilt when the terminal resizes. Row text content is updated only for dirty rows during each update cycle.
-
-### Live Region
-
-A separate `(div)` with `role="log"`, `aria-live="polite"`, and `aria-relevant="additions"` is used for announcements (e.g., bell, important output chunks). Up to 20 announcement `<span>` elements are retained; older entries are removed to prevent unbounded DOM growth.
-
-## Off-Screen Placement
-
-Both the grid container and live region are placed using a technique that keeps them accessible to screen readers while invisible to sighted users:
-
-```css
-position: absolute;
-width: 1px;
-height: 1px;
-overflow: hidden;
-opacity: 0;
-pointer-events: none;
-clip: rect(0 0 0 0);
-clip-path: inset(50%);
-white-space: nowrap;
-```
-
-This is preferred over `display: none` or `visibility: hidden`, both of which remove elements from the accessibility tree entirely.
-
-## Update Throttling
-
-Updates are throttled to **10 Hz** (100 ms interval) to prevent excessive CPU usage on fast-scrolling terminals. The throttle works as follows:
-
-1. `update()` is called after each render frame.
-2. If no timer is pending, `performUpdate()` runs immediately and a 100 ms timer starts.
-3. If a timer is already pending, a flag is set. When the timer fires, if the flag is set, `update()` is called again.
-
-This ensures at most one DOM update per 100 ms without dropping the final update.
-
-## Row Text Extraction
-
-The `extractRowText()` helper reads codepoints from a `CellGrid` row and assembles a string, replacing codepoints ≤ 0x20 (space and control characters) with a plain space. Trailing whitespace is trimmed for cleaner screen reader output:
+Updates are throttled to **10 Hz** (every 100 ms) to avoid excessive CPU usage during high-throughput output. The `update()` method is safe to call on every render frame:
 
 ```ts
-export function extractRowText(grid: CellGrid, row: number): string {
-  const cols = grid.cols;
-  let text = '';
-  for (let col = 0; col < cols; col++) {
-    const cp = grid.getCodepoint(row, col);
-    text += cp > 0x20 ? String.fromCodePoint(cp) : ' ';
-  }
-  return text.replace(/\s+$/, '');
-}
+// Called by WebTerminal after each flush from the parser
+accessibilityManager.update();
 ```
 
-## API
+If another update is requested while a throttle timer is pending, the request is remembered and applied after the timer fires.
+
+### Row Text Extraction
 
 ```ts
-class AccessibilityManager {
-  constructor(container: HTMLElement, grid: CellGrid, rows: number, cols: number)
+import { extractRowText } from '`@react-term/web`/accessibility';
 
-  // Trigger a throttled update of dirty rows
-  update(): void
-
-  // Announce text to screen readers
-  announce(text: string, priority?: 'polite' | 'assertive'): void
-
-  // Rebuild row elements after resize
-  setGrid(grid: CellGrid, rows: number, cols: number): void
-
-  dispose(): void
-}
+const text = extractRowText(grid, row);
+// Returns trimmed text content of the row
 ```
 
-## Enabling Accessibility
+Trailing whitespace is trimmed before writing to the ARIA row element, producing cleaner output for screen readers.
 
-Accessibility support is built into `WebTerminal` and enabled automatically. No additional configuration is required. The manager is disposed when the terminal is disposed, removing both the grid container and live region from the DOM.
+### Lifecycle
+
+```ts
+// Instantiated by WebTerminal
+const manager = new AccessibilityManager(container, grid, rows, cols);
+
+// Called after terminal resize
+manager.setGrid(newGrid, newRows, newCols);
+
+// Called for priority announcements (e.g. bell)
+manager.announce('Bell', 'assertive');
+
+// Called on terminal dispose
+manager.dispose();
+```
+
+`setGrid()` rebuilds row elements when the count changes and updates `aria-posinset` / `aria-setsize` attributes to match the new dimensions.
+
+## ARIA Roles Reference
+
+| Element | Role | Key Attributes |
+|---------|------|----------------|
+| Tree container | `grid` | `aria-label="Terminal output"`, `aria-readonly="true"` |
+| Row elements | `row` | `aria-posinset`, `aria-setsize` |
+| Live region | `log` | `aria-live="polite"`, `aria-relevant="additions"` |
+
+> **Note:** The accessibility tree mirrors the current visible viewport, not scrollback. Screen readers read the visible 24 (or configured) rows.

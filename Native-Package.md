@@ -1,53 +1,78 @@
-The [`@react-term/native`](https://github.com/rahulpandita/react-term/tree/main/packages/native) package provides a React Native terminal component. It reuses `@react-term/core`'s VT parser and buffer management, and renders via a declarative `RenderCommand[]` list consumed by a `@shopify/react-native-skia` Canvas.
+The `@react-term/native` package provides React Native terminal components with touch-first input, a Skia-based renderer, and hardware keyboard support.
 
-## Component Architecture
+Source: [`packages/native/src/`](https://github.com/rahulpandita/react-term/tree/main/packages/native/src)
+
+## Component Layers
 
 ```mermaid
 flowchart TD
-  NT["NativeTerminal"] --> BS["BufferSet\n(`@react-term/core`)"]
-  NT --> VP["VTParser\n(`@react-term/core`)"]
-  NT --> SR["SkiaRenderer"]
-  NT --> GH["GestureHandler"]
-  NT --> KH["KeyboardHandler"]
-  SR --> RC["RenderCommand[]"]
-  RC --> SC["Skia Canvas\n(onRenderCommands)"]
-  GH --> NT
-  KH --> NT
+  NT[NativeTerminal]
+  TS[TerminalSurface]
+  SKR[SkiaRenderer]
+  GH[GestureHandler]
+  KH[KeyboardHandler]
+  BS[BufferSet + VTParser]
+
+  NT --> TS
+  NT --> SKR
+  NT --> GH
+  NT --> KH
+  NT --> BS
+  SKR -->|RenderCommand[]| TS
+  GH -->|selection, scroll| NT
+  KH -->|Uint8Array| NT
+  BS -->|CellGrid| SKR
 ```
 
 ## NativeTerminal
 
-[`NativeTerminal`](https://github.com/rahulpandita/react-term/blob/main/packages/native/src/NativeTerminal.tsx) is the top-level React Native component.
+[`NativeTerminal`](https://github.com/rahulpandita/react-term/blob/main/packages/native/src/NativeTerminal.tsx) is the top-level React Native component. It manages core VT parsing on the JS thread and drives a Skia render loop via `requestAnimationFrame`.
 
-### Props
+### Props (`NativeTerminalProps`)
 
 | Prop | Type | Default | Description |
 |------|------|---------|-------------|
-| `cols` | `number` | 80 | Columns |
-| `rows` | `number` | 24 | Rows |
-| `fontSize` | `number` | 14 | Font size |
-| `fontFamily` | `string` | `'Menlo'` | Font family |
+| `cols` | `number` | `80` | Column count |
+| `rows` | `number` | `24` | Row count |
+| `fontSize` | `number` | `14` | Font size in pt |
+| `fontFamily` | `string` | `'Menlo'` | Font name |
 | `theme` | `Partial(Theme)` | VS Code Dark+ | Color theme |
-| `scrollback` | `number` | 1000 | Scrollback limit |
-| `onData` | `(data: Uint8Array) => void` | — | PTY input callback |
+| `scrollback` | `number` | `1000` | Scrollback limit |
+| `onData` | `(data: Uint8Array) => void` | — | User input callback |
 | `onResize` | `(size) => void` | — | Resize callback |
-| `onRenderCommands` | `(commands: RenderCommand[]) => void` | — | Called each frame with Skia draw commands |
-| `style` | `Record(string, unknown)` | — | RCTView style |
+| `onRenderCommands` | `(commands: RenderCommand[]) => void` | — | Per-frame Skia commands |
+| `style` | `Record(string, unknown)` | — | Style overrides |
 
 ### NativeTerminalHandle
 
+```tsx
+const termRef = useRef(NativeTerminalHandle)(null);
+
+(NativeTerminal ref={termRef} ... /)
+
+termRef.current.write('ls -la\r');
+termRef.current.resize(80, 40);
+termRef.current.focus();
+termRef.current.blur();
+```
+
+## TerminalSurface
+
+[`TerminalSurface`](https://github.com/rahulpandita/react-term/blob/main/packages/native/src/TerminalSurface.tsx) is a thin wrapper around the native rendering surface. It renders a `RCTView`-compatible element sized to the terminal dimensions. In a production build it would host a Metal/Vulkan native Fabric component; in the JS-fallback mode it provides a plain `View` that a `@shopify/react-native-skia` Canvas can draw into.
+
 ```ts
-interface NativeTerminalHandle {
-  write(data: string | Uint8Array): void;
-  resize(cols: number, rows: number): void;
-  focus(): void;
-  blur(): void;
+interface TerminalSurfaceProps {
+  width: number;      // Device-independent pixels
+  height: number;
+  accessibilityLabel?: string;
+  style?: Record(string, unknown);
+  children?: React.ReactNode;
 }
 ```
 
 ## SkiaRenderer
 
-[`SkiaRenderer`](https://github.com/rahulpandita/react-term/blob/main/packages/native/src/renderer/SkiaRenderer.ts) produces a declarative `RenderCommand[]` list each frame. Commands are designed to be consumed in a single pass by a Skia Canvas `onDraw` callback without native dependencies in the renderer itself, keeping rendering logic fully testable in JS.
+[`SkiaRenderer`](https://github.com/rahulpandita/react-term/blob/main/packages/native/src/renderer/SkiaRenderer.ts) generates a declarative list of `RenderCommand` objects for a Skia Canvas `onDraw` callback, keeping all rendering logic testable without native dependencies.
 
 ### RenderCommand
 
@@ -64,42 +89,62 @@ interface RenderCommand {
   fontFamily?: string;
   bold?: boolean;
   italic?: boolean;
-  opacity?: number; // 0–1; used for selection and cursor overlays
+  opacity?: number;  // 0-1, used for selection overlay and cursor
 }
 ```
 
-Command types:
+### renderFrame()
 
-| Type | Usage |
-|------|-------|
-| `rect` | Cell backgrounds, cursor block, selection highlight |
-| `text` | Glyph rendering at computed (x, y) position |
-| `line` | Underline and strikethrough decorations |
+`renderFrame(grid, cursor, selection)` produces commands in draw order:
+1. Full-row background rects
+2. Per-cell background rects (non-default backgrounds only)
+3. Text glyphs
+4. Underline / strikethrough line decorations
+5. Selection overlay (semi-transparent rects)
+6. Cursor (block at 50% opacity, underline 2px, or bar 2px)
 
-Color computation uses a 256-entry palette built from the `Theme` (ANSI 0–15 from theme, 16–231 from the 6×6×6 color cube, 232–255 grayscale ramp), matching the web renderer's palette exactly.
+Cell size is estimated as `width = ceil(fontSize × 0.6)`, `height = ceil(fontSize × 1.2)` — no canvas measurement needed in React Native.
 
 ## GestureHandler
 
-[`GestureHandler`](https://github.com/rahulpandita/react-term/blob/main/packages/native/src/input/GestureHandler.ts) translates touch events into terminal actions. It is initialized with `cellWidth` and `cellHeight` for pixel-to-cell coordinate mapping.
-
-### GestureConfig
+`GestureHandler` translates touch events into terminal actions. Exported from `@react-term/core` (platform-agnostic).
 
 ```ts
-interface GestureConfig {
-  onScroll?: (deltaRows: number) => void;
-  onTap?: (row: number, col: number) => void;
-  onDoubleTap?: (row: number, col: number) => void;
-  onLongPress?: (row: number, col: number) => void;
-  onPinch?: (scale: number) => void;
-  onSelectionChange?: (sel: SelectionRange | null) => void;
-}
+const gesture = new GestureHandler(cellWidth, cellHeight, {
+  onScroll: (deltaRows) => { /* scrollback navigation */ },
+  onTap: (row, col) => { /* cursor placement or link activation */ },
+  onDoubleTap: (row, col) => { /* word selection */ },
+  onLongPress: (row, col) => { /* selection mode */ },
+  onPinch: (scale) => { /* font size adjustment */ },
+  onSelectionChange: (sel: SelectionRange | null) => { /* update selection state */ },
+});
+
+// Update after font size change
+gesture.updateCellSize(newWidth, newHeight);
 ```
+
+Recognized gestures: tap, double-tap, long-press, pinch, and scroll (single-finger swipe).
 
 ## KeyboardHandler
 
-[`KeyboardHandler`](https://github.com/rahulpandita/react-term/blob/main/packages/native/src/input/KeyboardHandler.ts) translates React Native key events into VT escape sequences. It mirrors `@react-term/web`'s `InputHandler` key table exactly.
+[`KeyboardHandler`](https://github.com/rahulpandita/react-term/blob/main/packages/native/src/input/KeyboardHandler.ts) translates hardware key events into VT sequences. It is pure logic with no React Native dependencies — the `NativeTerminal` component feeds events from a hidden `TextInput`.
 
-### Key Modifiers
+```ts
+const keyboard = new KeyboardHandler((data: Uint8Array) => {
+  onDataCallback(data);
+});
+
+// From TextInput onKeyPress
+keyboard.handleKeyPress('ArrowUp', { ctrl: false, alt: false, shift: false, meta: false });
+
+// From TextInput onChangeText / paste
+keyboard.handleTextInput('hello world');
+
+// Toggle application cursor keys (DECCKM)
+keyboard.setApplicationCursorKeys(true);
+```
+
+### KeyModifiers
 
 ```ts
 interface KeyModifiers {
@@ -110,29 +155,4 @@ interface KeyModifiers {
 }
 ```
 
-### Usage
-
-Feed events from a hidden `TextInput`:
-
-```ts
-const keyboard = new KeyboardHandler((data) => {
-  // Send to PTY
-  onData(data);
-});
-
-// From TextInput onKeyPress
-keyboard.handleKeyPress('ArrowUp', { ctrl: false, alt: false, shift: false, meta: false });
-
-// From TextInput onChangeText (IME, paste)
-keyboard.handleTextInput(text);
-```
-
-Supported special keys: Arrow keys, Enter, Backspace, Tab, Escape, Delete, Home, End, PageUp, PageDown, Insert, F1–F12. Ctrl+letter sends control characters (e.g. Ctrl+C → `\x03`). Alt+key adds an ESC prefix.
-
-## TerminalSurface
-
-[`TerminalSurface`](https://github.com/rahulpandita/react-term/blob/main/packages/native/src/TerminalSurface.tsx) is the low-level rendering surface that wraps a Skia Canvas and bridges the `RenderCommand[]` list to actual Skia draw calls. It is used internally by `NativeTerminal` but can be used standalone for custom rendering pipelines.
-
-## TurboModule Interface
-
-[`NativeTerminalCoreSpec`](https://github.com/rahulpandita/react-term/blob/main/packages/native/src/turbo-module/NativeTerminalCore.ts) defines a TurboModule interface for a future native implementation of the VT parser. Currently the parsing runs in JS; the spec is forward-looking for JSI-based performance optimization.
+Key mapping follows DOM `KeyboardEvent.key` names. Ctrl+letter sends control characters (e.g. Ctrl+C → `\x03`). Alt+key sends ESC-prefixed sequences. Meta combos pass through as OS shortcuts. Function keys F1–F12, arrow keys (normal and application mode), Home, End, Page Up/Down, and Insert are all mapped.

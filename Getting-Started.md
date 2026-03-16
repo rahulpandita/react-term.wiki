@@ -1,33 +1,32 @@
-This guide walks through installing react-term, configuring your server for SharedArrayBuffer support, and connecting to a PTY or WebSocket.
-
 ## Prerequisites
 
 - **Node.js** 18 or later
-- **pnpm** 10 or later (for monorepo development)
-- A React project (Vite, Next.js, Create React App, etc.)
-- **Browser requirements for SharedArrayBuffer**: Chrome 92+, Firefox 79+, Safari 15.2+
+- **pnpm** (for the monorepo): `npm install -g pnpm`
+- **Browser** with [cross-origin isolation]((web.dev/redacted) for full off-main-thread mode (SharedArrayBuffer)
 
-> **Note:** SharedArrayBuffer requires [cross-origin isolation]((developer.chrome.com/redacted) (`COOP`/`COEP` headers). Without it, react-term automatically falls back to the Canvas 2D main-thread strategy.
+> **Note:** react-term degrades automatically when SharedArrayBuffer is unavailable. Cross-origin isolation is only required to unlock the Full Worker and Parser Worker strategies.
 
 ## Installation
 
 ### Web (React)
 
 ```bash
-npm install `@react-term/react` `@react-term/web`
+npm install `@react-term/react` `@react-term/web` `@react-term/core`
 # or
-yarn add `@react-term/react` `@react-term/web`
+yarn add `@react-term/react` `@react-term/web` `@react-term/core`
 # or
-pnpm add `@react-term/react` `@react-term/web`
+pnpm add `@react-term/react` `@react-term/web` `@react-term/core`
 ```
 
 ### React Native
 
 ```bash
 npm install `@react-term/native` `@react-term/core`
-# Also required for Skia rendering:
-npm install `@shopify/react-native-skia`
+# or
+yarn add `@react-term/native` `@react-term/core`
 ```
+
+Peer dependency: `@shopify/react-native-skia` for the Skia renderer.
 
 ## Basic Usage
 
@@ -40,15 +39,14 @@ function App() {
   const termRef = useRef(TerminalHandle)(null);
 
   return (
-    (div style={{ width: '100vw', height: '100vh' }})
+    (div style={{ width: '100%', height: '100vh' }})
       (Terminal
         ref={termRef}
         autoFit
         fontSize={14}
-        onData={(data) =) {
-          // data is Uint8Array — send to PTY or WebSocket
-          websocket.send(data);
-        }}
+        fontFamily="monospace"
+        onData={(data) =) websocket.send(data)}
+        onTitleChange={(title) => document.title = title}
       />
     (/div)
   );
@@ -57,11 +55,18 @@ function App() {
 
 ## Configuration
 
-SharedArrayBuffer requires the page to be served with cross-origin isolation headers. Without these headers, react-term falls back to Canvas 2D rendering on the main thread.
+### Cross-Origin Isolation Headers
 
-### Express
+SharedArrayBuffer requires the page to be served with cross-origin isolation headers:
 
-```js
+```http
+Cross-Origin-Opener-Policy: same-origin
+Cross-Origin-Embedder-Policy: require-corp
+```
+
+**Express:**
+
+```ts
 app.use((req, res, next) => {
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
   res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
@@ -69,12 +74,9 @@ app.use((req, res, next) => {
 });
 ```
 
-### Vite
+**Vite (`vite.config.ts`):**
 
-```js
-// vite.config.ts
-import { defineConfig } from 'vite';
-
+```ts
 export default defineConfig({
   server: {
     headers: {
@@ -85,69 +87,72 @@ export default defineConfig({
 });
 ```
 
-### Next.js
+**Next.js (`next.config.js`):**
 
 ```js
-// next.config.js
 module.exports = {
   async headers() {
-    return [
-      {
-        source: '/(.*)',
-        headers: [
-          { key: 'Cross-Origin-Opener-Policy', value: 'same-origin' },
-          { key: 'Cross-Origin-Embedder-Policy', value: 'require-corp' },
-        ],
-      },
-    ];
+    return [{
+      source: '/(.*)',
+      headers: [
+        { key: 'Cross-Origin-Opener-Policy', value: 'same-origin' },
+        { key: 'Cross-Origin-Embedder-Policy', value: 'require-corp' },
+      ],
+    }];
   },
 };
 ```
 
-> **Warning:** Adding COEP/COOP headers can break third-party iframes and scripts that do not set `Cross-Origin-Resource-Policy`. Test your integrations before deploying.
+### Rendering Strategy Selection
 
-## Rendering Strategies
+react-term selects a strategy automatically:
 
-react-term selects the best available strategy automatically based on browser feature detection:
+| Strategy | When selected |
+|----------|---------------|
+| **Full Worker** | SharedArrayBuffer + OffscreenCanvas available |
+| **Parser Worker** | SharedArrayBuffer only |
+| **Main Thread** | Neither available |
 
-| Strategy | When selected | Parser thread | Render thread |
-|----------|--------------|---------------|---------------|
-| **Full Worker** | SAB + OffscreenCanvas available | Web Worker | Web Worker |
-| **Parser Worker** | SAB available, no OffscreenCanvas | Web Worker | Main thread |
-| **Main Thread** | SAB unavailable (fallback) | Main thread | Main thread |
-
-Force a specific strategy via props:
+Override via props:
 
 ```tsx
 (Terminal
-  renderMode="main"       // always render on main thread
-  renderer="canvas2d"    // always use Canvas 2D
-  useWorker={false}      // parse on main thread
+  renderMode="main"      // Force main-thread rendering
+  renderer="canvas2d"   // Force Canvas 2D
+  useWorker={false}     // Disable parser worker
 /)
 ```
 
-## Connecting to a PTY or WebSocket
+## Connecting to a PTY / WebSocket
 
-The `onData` callback receives raw `Uint8Array` bytes from keyboard input. Forward these to your backend:
+The `onData` callback receives raw bytes typed in the terminal. Send them to your PTY or WebSocket backend. Write responses back using the imperative handle:
 
 ```tsx
-const ws = new WebSocket('wss://your-backend/pty');
+const termRef = useRef(TerminalHandle)(null);
 
-// Terminal → PTY
-(Terminal
-  onData={(data) =) ws.send(data)}
-  onResize={({ cols, rows }) => {
-    ws.send(JSON.stringify({ type: 'resize', cols, rows }));
-  }}
-/>
-
-// PTY → Terminal
-ws.onmessage = (event) => {
-  const data = new Uint8Array(
-    typeof event.data === 'string'
-      ? new TextEncoder().encode(event.data)
-      : await event.data.arrayBuffer()
-  );
-  termRef.current?.write(data);
+// Send user input to the server
+const handleData = (data: Uint8Array) => {
+  if (ws.readyState === WebSocket.OPEN) {
+    ws.send(data);
+  }
 };
+
+// Write server output to the terminal
+ws.addEventListener('message', (event) => {
+  const data = event.data instanceof ArrayBuffer
+    ? new Uint8Array(event.data)
+    : new TextEncoder().encode(event.data);
+  termRef.current?.write(data);
+});
+
+return (
+  (Terminal
+    ref={termRef}
+    autoFit
+    onData={handleData}
+    onResize={({ cols, rows }) =) ws.send(JSON.stringify({ type: 'resize', cols, rows }))}
+  />
+);
 ```
+
+For server-side PTY integration, `node-pty` is included in the monorepo's dependencies and the demo app (`packages/demo/server.ts`) shows a complete example.

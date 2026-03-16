@@ -1,104 +1,102 @@
-## Repository Setup
-
-react-term is a **pnpm monorepo** managed with pnpm workspaces.
+## Monorepo Setup
 
 ```bash
-# Clone
 git clone https://github.com/rahulpandita/react-term.git
 cd react-term
-
-# Install dependencies
 pnpm install
 ```
 
-> **Note:** The `prepare` script (`git config core.hooksPath .githooks`) installs a pre-commit hook that runs `biome check` via `lint-staged` on staged TypeScript files.
+Install the pre-commit hook (runs `lint-staged` before each commit):
+
+```bash
+git config core.hooksPath .githooks
+```
 
 ## Package Structure
 
 | Package | Path | Description |
 |---------|------|-------------|
-| `@react-term/core` | [`packages/core/`](https://github.com/rahulpandita/react-term/tree/main/packages/core) | CellGrid, VTParser, Buffer — no DOM dependency |
-| `@react-term/web` | [`packages/web/`](https://github.com/rahulpandita/react-term/tree/main/packages/web) | WebTerminal, renderers, workers, addons |
-| `@react-term/react` | [`packages/react/`](https://github.com/rahulpandita/react-term/tree/main/packages/react) | React Terminal and TerminalPane components |
-| `@react-term/native` | [`packages/native/`](https://github.com/rahulpandita/react-term/tree/main/packages/native) | React Native, Skia renderer, touch/keyboard input |
-| `@react-term/demo` | [`packages/demo/`](https://github.com/rahulpandita/react-term/tree/main/packages/demo) | Vite demo app with local echo and PTY server |
+| `@react-term/core` | `packages/core/` | Cell grid, VT parser, buffer management |
+| `@react-term/web` | `packages/web/` | Canvas 2D, WebGL2, workers, addons |
+| `@react-term/react` | `packages/react/` | React components |
+| `@react-term/native` | `packages/native/` | React Native components |
+| `@react-term/demo` | `packages/demo/` | Demo app (local echo + PTY server) |
+| `@react-term/bench` | `packages/bench/` | Parser unit benchmarks (vitest bench) |
+| `@react-term/e2e-bench` | `packages/e2e-bench/` | End-to-end Playwright benchmarks |
 
-## Available Scripts
-
-| Script | Command | Description |
-|--------|---------|-------------|
-| `pnpm test` | `vitest run` | Run all tests once |
-| `pnpm test:watch` | `vitest` | Run tests in watch mode |
-| `pnpm dev` | demo dev server | Start demo with local echo |
-| `pnpm start` | demo + PTY server | Start demo with a real PTY (requires `node-pty`) |
-| `pnpm build` | pnpm -r build | Build all packages |
-| `pnpm lint` | `biome check packages/` | Lint all TypeScript source files |
-| `pnpm lint:fix` | `biome check --write packages/` | Auto-fix lint issues |
-| `pnpm typecheck` | `tsc -b` | Type-check all packages |
-
-## Tests
-
-Tests use [Vitest]((vitest.dev/redacted) with `jsdom` as the test environment. Test files live in `packages/*/src/__tests__/` and are matched by the glob `packages/*/src/**/*.test.ts`.
+## Common Commands
 
 ```bash
-# Run all tests
+pnpm test          # Run all unit tests (vitest)
+pnpm test:watch    # Watch mode
+pnpm lint          # Lint all packages with Biome
+pnpm lint:fix      # Lint and auto-fix
+pnpm typecheck     # TypeScript type checking
+pnpm dev           # Start demo app (local echo)
+pnpm start         # Start demo app with PTY server
+pnpm build         # Build all packages
+```
+
+## Running Tests
+
+Tests use [vitest]((vitest.dev/redacted) and are co-located with source in `packages/*/src/**/*.test.ts`.
+
+```bash
 pnpm test
+```
 
-# Run tests in watch mode
-pnpm test:watch
+The vitest config ([`vitest.config.ts`](https://github.com/rahulpandita/react-term/blob/main/vitest.config.ts)) resolves `@react-term/core` and `@react-term/web` path aliases so cross-package imports work without building first.
 
-# Run tests for a single package
+To run tests for a single package:
+
+```bash
 pnpm --filter `@react-term/core` test
 ```
 
-The [`vitest.config.ts`](https://github.com/rahulpandita/react-term/blob/main/vitest.config.ts) at the root configures path aliases so tests import `@react-term/core` and `@react-term/web` from their TypeScript source directly (no build step required for testing).
+## Benchmarking
+
+Two benchmark packages measure different levels of performance:
+
+### Unit benchmarks (`@react-term/bench`)
+
+Parser benchmarks via `vitest bench`. Includes vtebench-compatible scenarios (dense cells, light cells, Unicode, cursor motion, scrolling):
+
+```bash
+pnpm --filter `@react-term/bench` bench
+```
+
+Slow scroll-region scenarios (2–4 s/iteration) are exported separately as `slowScenarios` for local profiling.
+
+### End-to-end benchmarks (`@react-term/e2e-bench`)
+
+Playwright benchmarks that drive a Vite dev server and compare react-term against xterm.js across multiple scenarios. Results are written as JSON to `packages/e2e-bench/results/`:
+
+```bash
+pnpm --filter `@react-term/e2e-bench` bench
+```
+
+A CI workflow (`.github/workflows/benchmark.yml`) runs both suites in parallel and posts a throughput summary table to the GitHub Actions run page.
 
 ## Code Style
 
-react-term uses [Biome]((biomejs.dev/redacted) for linting and formatting:
-
-- **Indent style**: 2 spaces
-- **Line width**: 100 characters
-- **Quotes**: double quotes for strings
-- **Rules**: `noUnusedVariables`, `noUnusedImports`, `noNonNullAssertion` are errors
-
-Biome runs automatically on staged files via the pre-commit hook. Run it manually:
+The project uses [Biome]((biomejs.dev/redacted) for formatting and linting (`biome.json`). Biome runs on every commit via `lint-staged` and on every PR via CI.
 
 ```bash
-pnpm lint        # Check
-pnpm lint:fix    # Auto-fix
+pnpm lint          # Check
+pnpm lint:fix      # Fix
 ```
-
-Configuration is in [`biome.json`](https://github.com/rahulpandita/react-term/blob/main/biome.json).
 
 ## CI Pipeline
 
-The GitHub Actions workflow (`.github/workflows/ci.yml`) runs on every pull request and push to `main`:
+The CI workflow (`.github/workflows/ci.yml`) runs on every pull request and push to `main`:
 
-| Job | Command |
-|-----|----------|
-| Lint | `pnpm lint` |
-| Typecheck | `pnpm typecheck` |
-| Test | `pnpm test` |
+1. Install dependencies (`pnpm install`)
+2. Type-check (`pnpm typecheck`)
+3. Lint with Biome (`pnpm lint`)
+4. Run the full test suite (`pnpm test`)
 
-All three jobs must pass before a PR can be merged.
+## Agentic Workflows
 
-## Adding Tests
-
-1. Create `packages/(pkg)/src/__tests__/(feature).test.ts`
-2. Import from relative paths or the aliased package name
-3. Use Vitest's `describe` / `it` / `expect` API
-4. Run `pnpm test` to verify
-
-```ts
-import { describe, it, expect } from 'vitest';
-import { CellGrid } from '../cell-grid.js';
-
-describe('CellGrid', () => {
-  it('stores and retrieves a codepoint', () => {
-    const grid = new CellGrid(80, 24);
-    grid.setCell(0, 0, 0x41, 7, 0, 0);
-    expect(grid.getCodepoint(0, 0)).toBe(0x41);
-  });
-});
-```
+- **Daily Documentation Updater** — runs every 24 hours, scans merged PRs, and opens draft PRs to keep documentation up to date
+- **Agentic Wiki Writer** — generates GitHub wiki pages from source code using the template in `.github/agentic-wiki/PAGES.md`; triggered on PR merge or via workflow dispatch
+- **Daily Test Improver** — runs daily to improve test coverage; can also be triggered with `/test-assist (instructions)` in a PR comment

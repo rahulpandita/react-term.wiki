@@ -1,69 +1,11 @@
-The [`@react-term/core`](https://github.com/rahulpandita/react-term/tree/main/packages/core) package provides the foundational data structures and VT parsing logic. It has no DOM dependency and can run in any JavaScript environment — browser main thread, Web Worker, or Node.js.
+The `@react-term/core` package provides the terminal data model: the SharedArrayBuffer-backed cell grid, the VT100/ANSI parser state machine, and the buffer management layer. It has no browser or React Native dependencies.
 
-## CellGrid
+Source: [`packages/core/src/`](https://github.com/rahulpandita/react-term/tree/main/packages/core/src)
 
-[`CellGrid`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/cell-grid.ts) is a compact, typed-array-backed cell store. When `SharedArrayBuffer` is available and the page is cross-origin isolated, it allocates a `SharedArrayBuffer` so the same memory can be read by the render worker without copying.
-
-### Cell Packing Format
-
-Each cell occupies exactly **2 × `Uint32`** (8 bytes):
-
-| Word | Bits | Field |
-|------|------|-------|
-| Word 0 | 0–20 | Unicode codepoint |
-| Word 0 | 21 | Foreground is RGB (`fgIsRGB`) |
-| Word 0 | 22 | Background is RGB (`bgIsRGB`) |
-| Word 0 | 23–30 | Foreground palette index (8-bit) |
-| Word 0 | 31 | Reserved |
-| Word 1 | 0–7 | Background palette index (8-bit) |
-| Word 1 | 8 | Bold |
-| Word 1 | 9 | Italic |
-| Word 1 | 10 | Underline |
-| Word 1 | 11 | Strikethrough |
-| Word 1 | 12–13 | Underline style |
-| Word 1 | 14 | Inverse |
-| Word 1 | 15 | Wide character |
-| Word 1 | 16–31 | Reserved |
-
-### Dirty Row Tracking
-
-The `dirtyRows` field is an `Int32Array` with one entry per row. When SAB mode is active, writes use `Atomics.store` and reads use `Atomics.load`, enabling lock-free communication between the parser worker and the render worker.
-
-### RGB Color Storage
-
-A 512-entry `Uint32Array` (`rgbColors`) holds extended RGB colors referenced by cells that have `fgIsRGB` or `bgIsRGB` set. This separates palette-indexed and direct-RGB colors without expanding the per-cell footprint.
-
-### Cursor Data
-
-A 4-element `Int32Array` (`cursorData`) at the end of the SAB stores the cursor position, visibility, and style. Both the parser worker and render worker can read this atomically.
+## Component Relationships
 
 ```mermaid
 classDiagram
-  class CellGrid {
-    +cols: number
-    +rows: number
-    +data: Uint32Array
-    +dirtyRows: Int32Array
-    +rgbColors: Uint32Array
-    +cursorData: Int32Array
-    +isShared: boolean
-    +setCell()
-    +markDirty()
-    +setCursor()
-    +getCursor()
-    +extractText()
-  }
-  class Buffer {
-    +grid: CellGrid
-    +cursor: CursorState
-    +scrollTop: number
-    +scrollBottom: number
-    +tabStops: Set
-    +scrollUp()
-    +scrollDown()
-    +saveCursor()
-    +restoreCursor()
-  }
   class BufferSet {
     +normal: Buffer
     +alternate: Buffer
@@ -73,50 +15,148 @@ classDiagram
     +activateNormal()
     +scrollUpWithHistory()
   }
-  class VTParser {
-    +write(data: Uint8Array)
+  class Buffer {
+    +grid: CellGrid
+    +cursor: CursorState
+    +scrollTop: number
+    +scrollBottom: number
+    +tabStops: Set
+    +saveCursor()
+    +restoreCursor()
+    +scrollUp()
+    +scrollDown()
   }
-  Buffer --> CellGrid
-  BufferSet --> Buffer
+  class CellGrid {
+    +cols: number
+    +rows: number
+    +data: Uint32Array
+    +dirtyRows: Int32Array
+    +cursorData: Int32Array
+    +isShared: boolean
+    +setCell()
+    +markDirty()
+    +rotateUp()
+    +rotateDown()
+  }
+  class VTParser {
+    +write(bytes)
+  }
+  BufferSet o-- Buffer
+  Buffer o-- CellGrid
   VTParser --> BufferSet
 ```
 
-## Buffer and BufferSet
+## CellGrid
 
-[`Buffer`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/buffer.ts) wraps a `CellGrid` and adds terminal state:
+[`CellGrid`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/cell-grid.ts) is the central data structure shared between the parser worker and the render worker via `SharedArrayBuffer`.
 
-- **Scroll region** — `scrollTop` and `scrollBottom` define the active scroll region for `scrollUp()` and `scrollDown()`
-- **Tab stops** — default every 8 columns; individually settable via `tabStops: Set(number)`
-- **Cursor save/restore** — `saveCursor()` / `restoreCursor()` implement DECSC/DECRC
+### Cell Packing
 
-[`BufferSet`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/buffer.ts) holds the normal and alternate buffers, manages the active pointer, and maintains a scrollback ring (default 5000 lines):
+Each cell occupies two `Uint32` words (`CELL_SIZE = 2`):
 
-- `activateAlternate()` — switch to alternate screen (clears it on entry)
-- `activateNormal()` — switch back to normal screen
-- `scrollUpWithHistory()` — pushes the top line into scrollback when the normal buffer scrolls
+| Bits | Word | Field |
+|------|------|-------|
+| 0–20 | 0 | Unicode codepoint |
+| 21 | 0 | Foreground is RGB |
+| 22 | 0 | Background is RGB |
+| 23–30 | 0 | Foreground palette index |
+| 0–7 | 1 | Background palette index |
+| 8 | 1 | Bold |
+| 9 | 1 | Italic |
+| 10 | 1 | Underline |
+| 11 | 1 | Strikethrough |
+| 14 | 1 | Inverse |
+| 15 | 1 | Wide character |
+
+### Circular Row Buffer
+
+Scrolling rotates `rowOffsetData[0]` rather than copying rows. Logical row `r` maps to physical row `(r + rowOffset) % rows`. Full-screen scroll is O(1).
+
+### Dirty Rows
+
+Dirty flags are stored as `Int32Array` so `Atomics` can be used for lock-free cross-worker signaling. `markDirty(row)` uses `Atomics.store`; `isDirty(row)` uses `Atomics.load`.
+
+### Cursor Data
+
+The cursor is stored in the SAB at `cursorData`: `[row, col, visible, style]`. `setCursor()` and `getCursor()` use `Atomics` when the buffer is shared, allowing render workers to read cursor state without main-thread involvement.
+
+### Key Methods
+
+| Method | Description |
+|--------|-------------|
+| `setCell(row, col, cp, fg, bg, attrs, fgIsRGB, bgIsRGB)` | Write a single cell |
+| `markDirty(row)` / `clearDirty(row)` | Atomic dirty flag management |
+| `markDirtyRange(from, to)` | Bulk dirty marking with release fence |
+| `rotateUp(n)` / `rotateDown(n)` | O(1) circular buffer scroll |
+| `copyRow(row)` / `pasteRow(row, src)` | Row copy for scrollback |
+| `setCursor(row, col, visible, style)` | Write cursor to SAB |
+| `extractText(grid, startRow, startCol, endRow, endCol)` | Text selection extraction |
+
+## Buffer
+
+[`Buffer`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/buffer.ts) wraps a `CellGrid` with cursor state and scroll-region management.
+
+- **`cursor`** — `CursorState` (row, col, visible, style, wrapPending)
+- **`scrollTop` / `scrollBottom`** — scroll region boundaries (0-based)
+- **`tabStops`** — `Set(number)` of custom tab stop columns; defaults to every 8 columns
+- **`saveCursor()` / `restoreCursor()`** — DECSC/DECRC cursor save and restore
+- **`scrollUp()` / `scrollDown()`** — scroll the active scroll region, using O(1) rotation for full-screen scroll and `copyWithin` for partial scroll regions
+
+## BufferSet
+
+`BufferSet` manages the normal and alternate screen buffers:
+
+- **`normal`** — primary screen with scrollback
+- **`alternate`** — full-screen apps (vim, htop); cleared on activation
+- **`active`** — reference to whichever is currently active
+- **`scrollback`** — array of `Uint32Array` rows, capped at `maxScrollback` (default 5000)
+- **`activateAlternate()` / `activateNormal()`** — switch between screens
+- **`scrollUpWithHistory()`** — scroll up, pushing the top row into scrollback when on the normal buffer
 
 ## VTParser
 
-[`VTParser`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/parser/index.ts) implements a table-driven VT100/ANSI state machine based on Paul Williams's state chart. A pre-computed 14×256 lookup table maps `(state, byte)` pairs to `(action, nextState)` tuples for O(1) dispatch per byte.
+[`VTParser`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/parser/index.ts) implements the Paul Williams VT100/ANSI state machine with a pre-computed 14×256 lookup table.
 
-Supported escape sequences include:
+Supported sequences include:
+- SGR: 16-color, 256-color, and RGB foreground/background; bold, italic, underline, strikethrough, inverse
+- Cursor control: absolute/relative positioning, save/restore (DECSC/DECRC), cursor visibility
+- Scroll regions: DECSTBM
+- Alternate buffer: `\x1b[?1049h` / `\x1b[?1049l`
+- Erase: ED, EL (line and screen erase)
+- DEC private modes: application cursor keys, autowrap
+- OSC: title change (`OSC 0`), hyperlinks
 
-- **SGR** — 16-color, 256-color, and 24-bit RGB foreground/background; bold, italic, underline, strikethrough, inverse
-- **Cursor control** — CUP, CUF, CUB, CUU, CUD, CNL, CPL, HPA, VPA, ED, EL, DCH, ICH, SU, SD
-- **Scroll regions** — DECSTBM
-- **Alternate buffer** — DECSET/DECRST 1049 (alternate screen), 25 (cursor visibility)
-- **Window title** — OSC 0/2
-- **Tab handling** — HT, CHT, TBC
+## Types
 
-## Exported Types
+[`packages/core/src/types.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/types.ts) exports the shared type definitions:
 
-| Type | Description |
-|------|-------------|
-| `CursorState` | `{ row, col, visible, style: 'block'\|'underline'\|'bar', wrapPending }` |
-| `TerminalOptions` | `{ cols, rows, scrollback, theme? }` |
-| `Theme` | Full 16-color ANSI palette + cursor/selection colors |
-| `DirtyState` | `NONE=0`, `PARTIAL=1`, `FULL=2` |
-| `SelectionState` | `{ anchor, focus }` cell coordinates |
-| `SelectionRange` | `{ startRow, startCol, endRow, endCol }` |
+```ts
+interface CursorState {
+  row: number;
+  col: number;
+  visible: boolean;
+  style: 'block' | 'underline' | 'bar';
+  wrapPending: boolean;
+}
 
-The `DEFAULT_THEME` export provides VS Code Dark+ colors as the baseline theme.
+interface TerminalOptions {
+  cols: number;
+  rows: number;
+  scrollback: number;
+  theme?: Theme;
+}
+
+interface Theme {
+  foreground: string;
+  background: string;
+  cursor: string;
+  cursorAccent: string;
+  selectionBackground: string;
+  // 16 ANSI colors: black, red, green, yellow, blue, magenta, cyan, white
+  // and their bright variants
+}
+
+enum DirtyState { NONE = 0, PARTIAL = 1, FULL = 2 }
+```
+
+The default theme (`DEFAULT_THEME`) uses VS Code Dark+ colors.
