@@ -1,46 +1,74 @@
-This guide walks through installing react-term, configuring your server for `SharedArrayBuffer`, and connecting to a PTY or WebSocket.
+This guide covers installing react-term, configuring your server for SharedArrayBuffer support, and connecting the terminal to a PTY or WebSocket.
 
 ## Prerequisites
 
-- **Node.js** 18 or later
-- **pnpm** 8+ (for working in the monorepo: `npm install -g pnpm`)
-- **Browser** — Chrome 92+, Firefox 79+, or Safari 15.2+ for full SharedArrayBuffer support. react-term falls back gracefully on older browsers.
-
-### SharedArrayBuffer requirements
-
-Full off-main-thread mode requires `SharedArrayBuffer`, which is only available in [cross-origin isolated]((web.dev/redacted) contexts. Your page must be served with:
-
-```
-Cross-Origin-Opener-Policy: same-origin
-Cross-Origin-Embedder-Policy: require-corp
-```
-
-Without these headers, react-term automatically falls back to single-threaded Canvas 2D rendering.
+- **Node.js ≥ 18**
+- **pnpm** (for monorepo development): `npm install -g pnpm`
+- **Browser cross-origin isolation** — SharedArrayBuffer requires the following HTTP response headers on your page:
+  ```
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: require-corp
+  ```
+  Without these headers, react-term automatically falls back to Canvas 2D on the main thread. See [Configuration](#configuration) for server setup examples.
 
 ## Installation
 
-### React (web)
+### React / Web
 
-```bash
-# npm
+```sh
 npm install `@react-term/react` `@react-term/web` `@react-term/core`
+```
 
-# yarn
-yarn add `@react-term/react` `@react-term/web` `@react-term/core`
+Minimal usage:
 
-# pnpm
-pnpm add `@react-term/react` `@react-term/web` `@react-term/core`
+```tsx
+import { useRef } from 'react';
+import { Terminal, TerminalHandle } from '`@react-term/react`';
+
+function App() {
+  const termRef = useRef(TerminalHandle)(null);
+  return (
+    (Terminal
+      ref={termRef}
+      autoFit
+      fontSize={14}
+      fontFamily="monospace"
+      onData={(data) =) console.log('input:', data)}
+    />
+  );
+}
 ```
 
 ### React Native
 
-```bash
+```sh
 npm install `@react-term/native` `@react-term/core`
-# Peer dependency for rendering:
-npm install `@shopify/react-native-skia`
+```
+
+```tsx
+import { NativeTerminal } from '`@react-term/native`';
+import { Canvas } from '`@shopify/react-native-skia`';
+
+function App() {
+  const [commands, setCommands] = useState([]);
+  return (
+    <>
+      (NativeTerminal
+        cols={80} rows={24}
+        onData={(data) =) pty.write(data)}
+        onRenderCommands={setCommands}
+      />
+      (Canvas)
+        {/* render commands here */}
+      (/Canvas)
+    </>
+  );
+}
 ```
 
 ## Configuration
+
+SharedArrayBuffer is gated behind cross-origin isolation. Without it, the terminal works but runs in single-threaded Canvas 2D mode.
 
 ### Express
 
@@ -66,7 +94,7 @@ export default {
 };
 ```
 
-Alternatively, use [`vite-plugin-cross-origin-isolation`]((www.npmjs.com/redacted) Next.js
+### Next.js
 
 ```js
 // next.config.js
@@ -85,56 +113,46 @@ module.exports = {
 };
 ```
 
-## Rendering Strategies
+## Connecting to a PTY or WebSocket
 
-react-term selects the rendering strategy automatically at startup. You can override with `renderMode` and `renderer` props.
-
-| Strategy | When selected | Parser thread | Render thread |
-|----------|--------------|--------------|---------------|
-| Full Worker | SAB + OffscreenCanvas available | Web Worker | Render Worker |
-| Parser Worker | SAB available, no OffscreenCanvas | Web Worker | Main thread (WebGL2) |
-| Main Thread | No SAB (fallback) | Main thread | Main thread (Canvas 2D) |
-
-See [[Rendering]] for a detailed description of each strategy.
-
-## Connecting to a PTY / WebSocket
-
-react-term is transport-agnostic. Use the `onData` callback to send keystrokes and call `write()` to display output.
+The `onData` callback receives user input as a `Uint8Array`. Pass it to your server. Use the imperative `write()` method to send server output to the terminal.
 
 ```tsx
 import { useRef, useEffect } from 'react';
-import { Terminal, type TerminalHandle } from '`@react-term/react`';
+import { Terminal, TerminalHandle } from '`@react-term/react`';
 
-function App() {
+function TerminalView({ url }: { url: string }) {
   const termRef = useRef(TerminalHandle)(null);
 
   useEffect(() => {
-    const ws = new WebSocket('ws://localhost:3000/pty');
+    const ws = new WebSocket(url);
     ws.binaryType = 'arraybuffer';
 
-    // Terminal output → display
+    ws.onopen = () => console.log('connected');
     ws.onmessage = (e) => {
       termRef.current?.write(new Uint8Array(e.data));
     };
+    ws.onerror = (e) => console.error('ws error', e);
+    ws.onclose = () => console.log('disconnected');
 
-    // Terminal input → PTY
     return () => ws.close();
-  }, []);
-
-  const handleData = (data: Uint8Array) => {
-    // Send keystrokes to the PTY
-    // ws.send(data) — reference the ws from the effect above
-  };
+  }, [url]);
 
   return (
     (Terminal
       ref={termRef}
       autoFit
-      onData={handleData}
-      onTitleChange={(title) =) { document.title = title; }}
+      fontSize={14}
+      fontFamily="monospace"
+      onData={(data) =) {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(data);
+        }
+      }}
+      onResize={({ cols, rows }) => {
+        ws.send(JSON.stringify({ type: 'resize', cols, rows }));
+      }}
     />
   );
 }
 ```
-
-> **Note:** The `onData` callback receives raw bytes as `Uint8Array`. Pass them directly to your WebSocket or node-pty `write()` — no encoding conversion needed.

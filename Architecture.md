@@ -1,92 +1,49 @@
-react-term's core design principle is that the VT parser and renderer never block the browser's main thread. This page describes how that is achieved.
+react-term is designed around an off-main-thread architecture that keeps the DOM event loop free from both VT parsing and rendering work. The two core primitives that make this possible are a SharedArrayBuffer-backed cell grid and Web Workers for the parser and (optionally) the renderer.
 
-## Off-Main-Thread Design
-
-The following diagram shows the full data flow from a PTY or WebSocket through to pixels on screen.
+## Overview
 
 ```mermaid
-flowchart LR
-  PTY["PTY / WebSocket"]
-  PW["Parser Worker\nVTParser\nstate machine"]
-  SAB["SharedArrayBuffer\nCellGrid\ndirty row bits"]
-  RW["Render Worker\nWebGL2 glyph atlas\n2 draw calls/frame"]
-  MT["Main Thread\nDOM events\nReact coordination"]
-  C["(canvas)"]
-
-  PTY -->|"raw bytes"| MT
-  MT -->|"Transferable ArrayBuffer"| PW
-  PW -->|"writes cells"| SAB
-  SAB -->|"reads dirty rows"| RW
-  RW --> C
-  MT -->|"resize / theme / cursor"| RW
+flowchart TD
+    PTY["PTY / WebSocket"] -->|raw bytes| PW["Parser Worker\n(VT state machine)"]
+    PW -->|writes cells| SAB["SharedArrayBuffer\n(CellGrid + dirty rows)"]
+    PW -->|flush message| MT["Main Thread\n(DOM events, React coordination)"]
+    SAB -->|reads cells| RW["Render Worker\n(OffscreenCanvas, WebGL2, glyph atlas)"]
+    RW -->|composited frame| CV["(canvas) element"]
+    MT <-->|cursor / selection / config| RW
+    MT -->|input events| PTY
 ```
+
+The main thread owns the DOM and React lifecycle but never processes terminal data — it only forwards bytes to the parser worker and relays configuration changes to the render worker.
 
 ## Rendering Strategies
 
-react-term auto-detects the best strategy at startup:
+react-term auto-detects the best available strategy at startup and can be overridden via the `renderMode` and `renderer` options.
 
-| Strategy | Requirement | Parser | Renderer |
-|----------|------------|--------|----------|
-| **Full Worker** | SAB + OffscreenCanvas | Web Worker | Render Worker (OffscreenCanvas) |
-| **Parser Worker** | SAB only | Web Worker | Main thread WebGL2 |
-| **Main Thread** | None (universal fallback) | Main thread | Main thread Canvas 2D |
+| Strategy | Requirements | Description |
+|----------|-------------|-------------|
+| **Full Worker** | SAB + OffscreenCanvas | Parser and renderer both run in Web Workers; zero main-thread work per frame |
+| **Parser Worker** | SAB | Parser runs in a worker, WebGL2 renderer runs on the main thread |
+| **Main Thread** | None | Canvas 2D fallback; works in all browsers and environments |
 
-> **Note:** SharedArrayBuffer requires [cross-origin isolation headers](Getting-Started#Configuration) (`COOP`/`COEP`). Without them, react-term falls back to the Parser Worker or Main Thread strategy automatically.
+## Design Decisions
 
-## SharedArrayBuffer Cell Grid
+### SharedArrayBuffer from Day One
+The cell grid is allocated as a SharedArrayBuffer on browsers that support it, enabling zero-copy sharing between the parser worker, the render worker, and the main thread. Dirty row signaling uses `Atomics` for lock-free coordination.
 
-The [`CellGrid`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/cell-grid.ts) is the central shared data structure. It is backed by a `SharedArrayBuffer` (when available) so both the parser worker and the render worker can read and write cells without copying.
+### Alpha-Only Glyph Atlas
+Glyphs are rasterized into the alpha channel of an OffscreenCanvas texture. The foreground color is applied at render time by the shader via multiplication. This means each glyph is stored once regardless of color, keeping the atlas compact.
 
-Each cell occupies 2 × `Uint32` (8 bytes):
+### Table-Driven VT Parser
+The VT parser implements the Paul Williams state machine with a pre-computed 14×256 lookup table (14 states × 256 byte values → Action). Parsing a byte is a single array lookup with no branching.
 
-| Word | Bits | Content |
-|------|------|---------|
-| Word 0 | 0–20 | Unicode codepoint |
-| Word 0 | 21 | fg-is-RGB flag |
-| Word 0 | 22 | bg-is-RGB flag |
-| Word 0 | 23–30 | fg palette index |
-| Word 0 | 31 | (reserved) |
-| Word 1 | 0–7 | bg palette index |
-| Word 1 | 8–15 | attribute flags (bold, italic, underline, strikethrough, inverse, hidden) |
-| Word 1 | 16–31 | (reserved) |
+### React as Coordinator
+React components create the terminal, pass configuration, and expose imperative handles. They never re-render in response to terminal data — all data flow is imperative and bypasses the React reconciler.
 
-Dirty-row tracking uses an `Int32Array` aligned alongside the cell data. `Atomics.store` and `Atomics.load` provide lock-free signaling between workers.
+### Int32Array for Dirty Bits
+`Atomics` requires typed arrays of at least 32-bit elements. Dirty row tracking therefore uses `Int32Array` rather than `Uint8Array`.
 
-## Worker Lifecycle
+### Single WebGL Context for Multi-Pane
+All panes in a `TerminalPane` layout share one WebGL context. Per-pane rendering uses `gl.scissor()` + `gl.viewport()` to isolate each pane's draw area. This avoids Chrome's 16-context limit.
 
-```mermaid
-sequenceDiagram
-  participant MT as Main Thread
-  participant PW as Parser Worker
-  participant RW as Render Worker
-
-  MT->>PW: init {cols, rows, sharedBuffer?}
-  MT->>RW: init {canvas (OffscreenCanvas), sharedBuffer, cols, rows}
-  loop PTY data
-    MT->>PW: write {data: ArrayBuffer}
-    PW->>PW: parse VT sequences, update SAB
-    PW-->>MT: flush {cursor, bytesProcessed, isAlternate}
-    MT->>RW: update {cursor, selection}
-    RW->>RW: read dirty rows from SAB, draw frame
-  end
-  MT->>PW: dispose
-  MT->>RW: dispose
-```
-
-## Flow Control
-
-[`WorkerBridge`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/worker-bridge.ts) implements a watermark scheme to prevent unbounded memory growth when PTY output arrives faster than the worker can parse it:
-
-- **HIGH_WATERMARK** — 500 KB pending: pause sending new writes, buffer locally
-- **LOW_WATERMARK** — 100 KB pending: resume sending from the local buffer
-
-This keeps memory bounded while allowing the parser worker to catch up.
-
-## Main Thread Responsibilities
-
-In Full Worker mode the main thread handles only:
-- DOM keyboard / mouse events (via `InputHandler`)
-- React prop changes (theme, font, resize)
-- Routing PTY data to the parser worker
-- Applying flush acknowledgements (cursor updates)
-- Accessibility tree updates
+### Watermark Flow Control
+The `WorkerBridge` applies back-pressure to the input stream using a HIGH watermark of 500 KB and a LOW watermark of 100 KB. When the parser worker's queue exceeds the HIGH watermark, incoming writes are paused until it drains below the LOW watermark.
