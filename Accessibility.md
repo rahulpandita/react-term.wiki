@@ -1,64 +1,46 @@
-react-term provides screen reader support through a parallel ARIA DOM maintained alongside the canvas-based rendering.
+react-term maintains a parallel DOM alongside the canvas so screen readers can traverse terminal output without intercepting canvas rendering.
 
 ## AccessibilityManager
 
-[`AccessibilityManager`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/accessibility.ts) creates an off-screen accessibility tree that mirrors the terminal's `CellGrid` content.
+[`AccessibilityManager`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/accessibility.ts) is instantiated by `WebTerminal` when accessibility support is enabled.
 
-### Structure
+### ARIA structure
 
-Two elements are appended to the terminal's container:
+```html
 
-1. **Tree container** (`role="grid"`, `aria-label="Terminal output"`, `aria-readonly="true"`) — contains one `role="row"` element per terminal row, each with `aria-posinset` and `aria-setsize` attributes
-2. **Live region** (`role="log"`, `aria-live="polite"`, `aria-relevant="additions"`) — used for announcements such as bell events and new output
+(div role="grid" aria-label="Terminal output" aria-readonly="true")
+  (div role="row" aria-posinset="1" aria-setsize="24")line 1 text…(/div)
+  (div role="row" aria-posinset="2" aria-setsize="24")line 2 text…(/div)
+  
+(/div)
 
-Both elements are positioned off-screen using CSS clip techniques (`clip-path: inset(50%)`, `clip: rect(0 0 0 0)`) so they remain accessible to screen readers but invisible and non-interactive to sighted users.
 
-### Update Throttling
-
-Updates are throttled to **10 Hz** (every 100 ms) to avoid excessive CPU usage during high-throughput output. The `update()` method is safe to call on every render frame:
-
-```ts
-// Called by WebTerminal after each flush from the parser
-accessibilityManager.update();
+(div role="log" aria-live="polite" aria-relevant="additions")(/div)
 ```
 
-If another update is requested while a throttle timer is pending, the request is remembered and applied after the timer fires.
+The container is positioned absolutely at the top-left of the terminal with `width: 1px; height: 1px; overflow: hidden; opacity: 0; clip: rect(0 0 0 0); clipPath: inset(50%)`. This keeps it off-screen for sighted users while remaining traversable by screen readers — unlike `display: none`, which hides content from all users including assistive technology.
 
-### Row Text Extraction
+### Text extraction
 
-```ts
-import { extractRowText } from '`@react-term/web`/accessibility';
+The `extractRowText(grid, row)` function reads each cell's codepoint from the `CellGrid` and trims trailing whitespace, producing clean text for each row element. It is exported from both `accessibility.ts` and the `SearchAddon` (the latter for search indexing).
 
-const text = extractRowText(grid, row);
-// Returns trimmed text content of the row
-```
+### Update throttling
 
-Trailing whitespace is trimmed before writing to the ARIA row element, producing cleaner output for screen readers.
+Updates to the accessibility tree are throttled to **10 Hz** (100 ms intervals). When `scheduleUpdate()` is called (on each terminal flush), a `setTimeout` fires at most once per 100 ms to sync all row text content. This prevents excessive CPU usage on high-throughput terminal output.
 
-### Lifecycle
+### Live region
 
-```ts
-// Instantiated by WebTerminal
-const manager = new AccessibilityManager(container, grid, rows, cols);
+The `aria-live="polite"` region is used for announcements that should be read asynchronously without interrupting the current screen reader speech. New output appended to this region will be announced when the user pauses.
 
-// Called after terminal resize
-manager.setGrid(newGrid, newRows, newCols);
+## Screen Reader Behavior
 
-// Called for priority announcements (e.g. bell)
-manager.announce('Bell', 'assertive');
+With the grid/row ARIA structure:
 
-// Called on terminal dispose
-manager.dispose();
-```
+- Screen readers announce row count via `aria-setsize`
+- Users can navigate row-by-row with virtual cursor
+- `aria-readonly="true"` signals that the grid is display-only (input goes through the canvas / hidden textarea, not this DOM)
+- Live region announces new output lines in polite mode
 
-`setGrid()` rebuilds row elements when the count changes and updates `aria-posinset` / `aria-setsize` attributes to match the new dimensions.
+## Accessibility in React Native
 
-## ARIA Roles Reference
-
-| Element | Role | Key Attributes |
-|---------|------|----------------|
-| Tree container | `grid` | `aria-label="Terminal output"`, `aria-readonly="true"` |
-| Row elements | `row` | `aria-posinset`, `aria-setsize` |
-| Live region | `log` | `aria-live="polite"`, `aria-relevant="additions"` |
-
-> **Note:** The accessibility tree mirrors the current visible viewport, not scrollback. Screen readers read the visible 24 (or configured) rows.
+The `@react-term/native` package does not include a dedicated accessibility layer. Consumers should implement platform-specific accessibility using React Native's `accessible`, `accessibilityLabel`, and `accessibilityRole` props on the wrapping container, feeding content from `SkiaRenderer`'s `RenderCommand[]` output.
