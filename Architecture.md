@@ -1,49 +1,84 @@
-react-term is designed around an off-main-thread architecture that keeps the DOM event loop free from both VT parsing and rendering work. The two core primitives that make this possible are a SharedArrayBuffer-backed cell grid and Web Workers for the parser and (optionally) the renderer.
-
-## Overview
-
-```mermaid
-flowchart TD
-    PTY["PTY / WebSocket"] -->|raw bytes| PW["Parser Worker\n(VT state machine)"]
-    PW -->|writes cells| SAB["SharedArrayBuffer\n(CellGrid + dirty rows)"]
-    PW -->|flush message| MT["Main Thread\n(DOM events, React coordination)"]
-    SAB -->|reads cells| RW["Render Worker\n(OffscreenCanvas, WebGL2, glyph atlas)"]
-    RW -->|composited frame| CV["(canvas) element"]
-    MT <-->|cursor / selection / config| RW
-    MT -->|input events| PTY
-```
-
-The main thread owns the DOM and React lifecycle but never processes terminal data — it only forwards bytes to the parser worker and relays configuration changes to the render worker.
+react-term is designed around an off-main-thread architecture: the VT parser runs in a Web Worker and the renderer can optionally run in a second worker via OffscreenCanvas. The main thread handles only DOM events (keyboard, mouse, resize).
 
 ## Rendering Strategies
 
-react-term auto-detects the best available strategy at startup and can be overridden via the `renderMode` and `renderer` options.
+The library auto-detects the best strategy based on browser capabilities:
 
 | Strategy | Requirements | Description |
-|----------|-------------|-------------|
-| **Full Worker** | SAB + OffscreenCanvas | Parser and renderer both run in Web Workers; zero main-thread work per frame |
-| **Parser Worker** | SAB | Parser runs in a worker, WebGL2 renderer runs on the main thread |
-| **Main Thread** | None | Canvas 2D fallback; works in all browsers and environments |
+|---|---|---|
+| **Full Worker** | SAB + OffscreenCanvas | Parser worker + dedicated render worker; zero main-thread work per frame |
+| **Parser Worker** | SAB only | Parser in worker, WebGL2 renderer on main thread |
+| **Main Thread** | None | Canvas 2D fallback; works in all environments |
 
-## Design Decisions
+```mermaid
+flowchart TD
+    A[WebTerminal.create] --> B{SharedArrayBuffer\navailable?}
+    B -- No --> C[Canvas2D on Main Thread]
+    B -- Yes --> D{OffscreenCanvas\navailable AND\nrenderMode ≠ 'main'?}
+    D -- Yes --> E[Full Worker\nRenderBridge + WorkerBridge]
+    D -- No --> F[Parser Worker\nWorkerBridge + WebGL2 main thread]
+```
 
-### SharedArrayBuffer from Day One
-The cell grid is allocated as a SharedArrayBuffer on browsers that support it, enabling zero-copy sharing between the parser worker, the render worker, and the main thread. Dirty row signaling uses `Atomics` for lock-free coordination.
+## Data Flow
 
-### Alpha-Only Glyph Atlas
-Glyphs are rasterized into the alpha channel of an OffscreenCanvas texture. The foreground color is applied at render time by the shader via multiplication. This means each glyph is stored once regardless of color, keeping the atlas compact.
+```mermaid
+flowchart LR
+    PTY[PTY / WebSocket] -->|write bytes| PW[Parser Worker\nVTParser]
+    PW -->|atomic writes| SAB[SharedArrayBuffer\nCellGrid]
+    SAB -->|shared memory| RW[Render Worker\nWebGLRenderer]
+    RW -->|drawArraysInstanced| OC[OffscreenCanvas]
+    MT[Main Thread] -->|DOM events| PW
+    MT -->|cursor/selection msgs| RW
+```
 
-### Table-Driven VT Parser
-The VT parser implements the Paul Williams state machine with a pre-computed 14×256 lookup table (14 states × 256 byte values → Action). Parsing a byte is a single array lookup with no branching.
+## SharedArrayBuffer Cell Grid
 
-### React as Coordinator
-React components create the terminal, pass configuration, and expose imperative handles. They never re-render in response to terminal data — all data flow is imperative and bypasses the React reconciler.
+The [[Core Package|Core-Package]] `CellGrid` uses a `SharedArrayBuffer` to store the entire terminal screen. Each cell is `2 × Uint32` (8 bytes):
 
-### Int32Array for Dirty Bits
-`Atomics` requires typed arrays of at least 32-bit elements. Dirty row tracking therefore uses `Int32Array` rather than `Uint8Array`.
+- **Word 0** — codepoint (bits 0–20), fg-is-RGB flag (21), bg-is-RGB flag (22), fg-index (23–30), dirty flag (31)
+- **Word 1** — bg-index (0–7), bold (8), italic (9), underline (10), strikethrough (11), underline-style (12–13), inverse (14), wide (15)
 
-### Single WebGL Context for Multi-Pane
-All panes in a `TerminalPane` layout share one WebGL context. Per-pane rendering uses `gl.scissor()` + `gl.viewport()` to isolate each pane's draw area. This avoids Chrome's 16-context limit.
+Dirty tracking uses a separate `Int32Array` (`dirtyRows`), updated atomically so both the parser worker and renderer can observe changes without locks.
 
-### Watermark Flow Control
-The `WorkerBridge` applies back-pressure to the input stream using a HIGH watermark of 500 KB and a LOW watermark of 100 KB. When the parser worker's queue exceeds the HIGH watermark, incoming writes are paused until it drains below the LOW watermark.
+A `rowOffsetData: Int32Array[1]` implements a circular buffer offset, enabling O(1) full-screen scroll by rotating the row index rather than copying data.
+
+## Worker Lifecycle
+
+```mermaid
+sequenceDiagram
+    participant MT as Main Thread
+    participant PW as Parser Worker
+    participant RW as Render Worker
+
+    MT->>PW: init(SAB, cols, rows)
+    MT->>RW: init(SAB, OffscreenCanvas)
+    loop Terminal active
+        MT->>PW: write(chunk)
+        PW->>PW: VTParser processes bytes
+        PW->>SAB: atomic cell writes + dirty flags
+        PW-->>MT: flush(dirtyRows, cursorData)
+        MT->>RW: update(cursor, selection)
+        RW->>SAB: read dirty rows
+        RW->>RW: WebGL draw calls
+    end
+    MT->>PW: dispose()
+    MT->>RW: dispose()
+```
+
+## Flow Control
+
+`WorkerBridge` applies backpressure between the network and the parser worker:
+
+- **HIGH_WATERMARK** = 500 KB — suspend reading from the source
+- **LOW_WATERMARK** = 100 KB — resume reading
+
+This prevents the parser queue from growing unbounded during large data bursts.
+
+## Package Responsibilities
+
+| Package | Responsibility |
+|---|---|
+| [[Core Package|Core-Package]] | CellGrid, Buffer, BufferSet, VTParser — no DOM dependency |
+| [[Web Package|Web-Package]] | Renderers, workers, addons, input, accessibility |
+| [[React Package|React-Package]] | React component wrappers, multi-pane layout |
+| [[Native Package|Native-Package]] | React Native, Skia renderer, gesture/keyboard handlers |

@@ -1,198 +1,308 @@
-`@react-term/core` provides the foundational data structures and logic shared by all rendering targets: the SharedArrayBuffer-backed cell grid, the VT100/ANSI parser, and the dual-buffer (normal + alternate screen) management layer.
+**Package:** `@react-term/core`  
+**Source:** [`packages/core/src/`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/)
+
+Pure TypeScript, no DOM dependency. Provides the cell grid, buffer management, and VT parser consumed by all other packages.
+
+## Class Diagram
 
 ```mermaid
 classDiagram
     class CellGrid {
-        +cols: number
-        +rows: number
-        +buffer: SharedArrayBuffer
-        +setCell(col, row, codepoint, attrs)
+        +SharedArrayBuffer buffer
+        +Int32Array dirtyRows
+        +Uint32Array rgbColors
+        +Int32Array cursorData
+        +Int32Array rowOffsetData
+        +boolean isShared
+        +setCell(row, col, w0, w1)
         +markDirty(row)
+        +markDirtyRange(start, end)
         +isDirty(row) bool
         +clearDirty(row)
-        +rotateUp(top, bottom)
-        +setCursor(state)
+        +markAllDirty()
+        +setCursor(row, col, visible, style)
         +getCursor() CursorState
+        +rotateUp(top, bottom)
+        +rotateDown(top, bottom)
+        +copyRow(src, dst)
+        +pasteRow(src, dst)
+        +clearRow(row)
+        +getBuffer() ArrayBuffer
     }
     class Buffer {
-        +grid: CellGrid
-        +cursor: CursorState
-        +scrollTop: number
-        +scrollBottom: number
-        +scrollUp(count)
-        +scrollDown(count)
+        +CellGrid grid
+        +CursorState cursor
+        +number scrollTop
+        +number scrollBottom
+        +Set~number~ tabStops
         +saveCursor()
         +restoreCursor()
+        +scrollUp(n)
+        +scrollDown(n)
     }
     class BufferSet {
-        +normal: Buffer
-        +alternate: Buffer
-        +active: Buffer
+        +Buffer normal
+        +Buffer alternate
+        +Buffer active
+        +Uint32Array[] scrollback
         +activateAlternate()
         +activateNormal()
-        +scrollUpWithHistory(count)
+        +scrollUpWithHistory()
     }
     class VTParser {
-        +process(data: Uint8Array)
-        +setTitleChangeCallback(cb)
-        +setOsc52Callback(cb)
+        +BufferSet bufferSet
+        +parse(data: Uint8Array)
+        +resize(cols, rows)
+        +setTitleCallback(cb)
         +setOsc4Callback(cb)
         +setOsc7Callback(cb)
+        +setOsc10Callback(cb)
+        +setOsc11Callback(cb)
+        +setOsc12Callback(cb)
+        +setOsc52Callback(cb)
+        +setOsc104Callback(cb)
     }
-    CellGrid <-- Buffer : owns
-    Buffer <-- BufferSet : owns pair
-    VTParser --> BufferSet : writes to
+    BufferSet "1" o-- "2" Buffer
+    Buffer "1" o-- "1" CellGrid
+    VTParser "1" o-- "1" BufferSet
 ```
 
 ## CellGrid
 
 **Source:** [`packages/core/src/cell-grid.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/cell-grid.ts)
 
-`CellGrid` is the central shared data structure. It is backed by a `SharedArrayBuffer` when available, allowing the parser worker and render worker to access the same memory without copying.
+`CellGrid` is the core shared data structure — a flat `SharedArrayBuffer` (or `ArrayBuffer` fallback) that holds every cell of the terminal screen.
 
-### Cell Packing Format
+### Cell Format
 
-Each cell occupies two consecutive `Uint32` words:
+Each cell occupies `CELL_SIZE = 2` `Uint32` words (8 bytes):
 
 **Word 0**
 
 | Bits | Field |
-|------|-------|
-| `[0–20]` | Unicode codepoint |
-| `[21]` | fg-is-rgb flag |
-| `[22]` | bg-is-rgb flag |
-| `[23–30]` | fg palette index |
-| `[31]` | dirty flag |
+|---|---|
+| 0–20 | Unicode codepoint |
+| 21 | `fg-is-rgb` — fg color is 24-bit RGB |
+| 22 | `bg-is-rgb` — bg color is 24-bit RGB |
+| 23–30 | `fg-index` — palette index when not RGB |
+| 31 | `dirty` — cell changed since last render |
 
 **Word 1**
 
 | Bits | Field |
-|------|-------|
-| `[0–7]` | bg palette index |
-| `[8]` | bold |
-| `[9]` | italic |
-| `[10]` | underline |
-| `[11]` | strikethrough |
-| `[12–13]` | underline style |
-| `[14]` | inverse |
-| `[15]` | wide character |
+|---|---|
+| 0–7 | `bg-index` — palette index when not RGB |
+| 8 | `bold` |
+| 9 | `italic` |
+| 10 | `underline` |
+| 11 | `strikethrough` |
+| 12–13 | `underline-style` |
+| 14 | `inverse` |
+| 15 | `wide` — occupies two columns |
 
-### Construction
-
-```ts
-const grid = new CellGrid(cols, rows);
-// Allocates a SharedArrayBuffer when available; falls back to ArrayBuffer.
-```
-
-### Circular Row Buffer
-
-The cell data is organized as a circular row buffer. `rotateUp(top, bottom)` and `rotateDown(top, bottom)` shift the row pointer rather than copying cell data, giving O(1) full-screen scroll.
+Default values are provided by `DEFAULT_CELL_W0` and `DEFAULT_CELL_W1` constants.
 
 ### Dirty Row Tracking
 
-Each row has a corresponding slot in an `Int32Array`. This allows `Atomics.store` and `Atomics.load` for lock-free cross-worker dirty signaling. Methods: `markDirty(row)`, `markDirtyRange(top, bottom)`, `isDirty(row)`, `clearDirty(row)`, `markAllDirty()`.
+```ts
+dirtyRows: Int32Array  // one Int32 per row; updated via Atomics
+```
 
-### Cursor Storage
+The parser worker writes cell data and then atomically sets the dirty flag for the affected row. The renderer worker reads these flags and only redraws rows that changed, then clears them. This coordination requires no mutex because the two workers only write/read the dirty flags in opposite directions.
 
-Cursor state (row, col, visible, style) is stored inside the SAB so both the parser worker and main thread can read it atomically without message passing.
+### RGB Color Storage
+
+```ts
+rgbColors: Uint32Array  // 512 entries: [0..255] fg RGB, [256..511] bg RGB
+```
+
+When `fg-is-rgb` or `bg-is-rgb` is set, the actual 24-bit color is looked up by the cell's index in this array. This avoids packing RGB into the cell words themselves.
+
+### Cursor and Row Offset
+
+```ts
+cursorData: Int32Array[4]  // [cursorRow, cursorCol, cursorVisible, cursorStyle]
+rowOffsetData: Int32Array[1]  // circular buffer row offset
+```
+
+Both live in the SAB, so the render worker can read the latest cursor position without an IPC message. `rowOffsetData` enables **O(1) full-screen scroll** by incrementing the offset rather than copying rows.
 
 ### Key Methods
 
-| Method | Description |
-|--------|-------------|
-| `setCell(col, row, cp, attrs)` | Write a cell |
-| `markDirty(row)` | Mark a single row dirty |
-| `markDirtyRange(top, bottom)` | Mark a row range dirty |
-| `isDirty(row)` | Check dirty flag |
-| `clearDirty(row)` | Clear dirty flag |
-| `markAllDirty()` | Mark every row dirty |
-| `rotateUp(top, bottom)` | O(1) upward scroll |
-| `rotateDown(top, bottom)` | O(1) downward scroll |
-| `setCursor(state)` | Atomically write cursor |
-| `getCursor()` | Atomically read cursor |
+```ts
+setCell(row: number, col: number, w0: number, w1: number): void
+markDirty(row: number): void
+markDirtyRange(startRow: number, endRow: number): void
+isDirty(row: number): boolean
+clearDirty(row: number): void
+markAllDirty(): void
+setCursor(row: number, col: number, visible: boolean, style: CursorStyle): void
+getCursor(): CursorState
+rotateUp(top: number, bottom: number): void   // O(1) via rowOffset
+rotateDown(top: number, bottom: number): void
+copyRow(src: number, dst: number): void
+paste Row(src: number, dst: number): void
+clearRow(row: number): void
+getBuffer(): ArrayBuffer
+```
 
-### Helper Exports
+Additional exports: `SelectionRange`, `normalizeSelection()`, `extractText()`.
 
-- `extractText(grid, row)` — extract plain text from a row
-- `normalizeSelection(a, b)` — canonicalize a selection range
-- `SelectionRange` — `{ startRow, startCol, endRow, endCol }`
-
-## Buffer & BufferSet
+## Buffer and BufferSet
 
 **Source:** [`packages/core/src/buffer.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/buffer.ts)
 
 ### Buffer
 
-`Buffer` wraps a `CellGrid` and adds terminal-level state: cursor position, scroll region (`scrollTop`/`scrollBottom`), tab stops, and DECSC/DECRC cursor save/restore.
+`Buffer` wraps a `CellGrid` with cursor state and scroll region meta(redacted) Buffer {
+  grid: CellGrid;
+  cursor: CursorState;
+  scrollTop: number;     // inclusive, 0-based
+  scrollBottom: number;  // inclusive, 0-based
+  tabStops: Set(number); // default every 8 columns
+}
+```
 
-- `scrollUp(count)` / `scrollDown(count)` — O(1) for full-screen operations (delegates to `rotateUp`/`rotateDown`); O(rows×cols) for partial scroll regions (uses `copyWithin`)
-- `saveCursor()` / `restoreCursor()` — DECSC/DECRC implementation
+**Cursor save/restore** (DECSC / DECRC):
+
+```ts
+buffer.saveCursor()    // saves cursor position + SGR state
+buffer.restoreCursor() // restores saved state
+```
+
+**Scrolling:**
+
+- `scrollUp(n)` — full-screen scroll uses O(1) circular rotation; partial-region scroll uses `copyWithin`
+- `scrollDown(n)` — same strategy in reverse
 
 ### BufferSet
 
-`BufferSet` holds a `normal` and `alternate` screen `Buffer` and exposes an `active` pointer.
+`BufferSet` manages the normal screen, alternate screen, and scrollback history:
 
-- `activateAlternate()` / `activateNormal()` — switch the active buffer
-- `scrollUpWithHistory(count)` — scrolls the normal buffer and appends evicted rows to the scrollback store
-- Scrollback: up to 5000 lines, stored as `Uint32Array[]`
+```ts
+interface BufferSet {
+  normal: Buffer;
+  alternate: Buffer;
+  active: Buffer;          // points to normal or alternate
+  scrollback: Uint32Array[]; // up to maxScrollback rows (default 5000)
+}
+```
+
+```ts
+bufferSet.activateAlternate()  // switch to alternate buffer (e.g. for vim/less)
+bufferSet.activateNormal()     // return to normal buffer
+bufferSet.scrollUpWithHistory() // push evicted row into scrollback
+```
+
+Scrollback rows are stored as plain `Uint32Array` snapshots, keeping memory compact and avoiding object overhead.
 
 ## VTParser
 
 **Source:** [`packages/core/src/parser/index.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/parser/index.ts)
 
-`VTParser` implements the Paul Williams VT state machine using a pre-computed 14×256 lookup table (14 states × 256 byte values → Action). Each byte is processed with a single array lookup — no branching in the hot path.
+`VTParser` is a full VT100/ANSI state machine. It writes decoded cells directly into the `BufferSet`'s active `CellGrid`.
 
 ### Supported Sequences
 
-- **SGR** — 16/256/RGB colors, bold, italic, underline, strikethrough, inverse, hidden
-- **Cursor control** — CUU, CUD, CUF, CUB, CNL, CPL, CHA, CHT, CBT, VPA, VPR, HPA, HPR
-- **Line/char editing** — IL, DL, ICH, DCH, ECH
-- **Buffer scroll** — SU, SD
-- **Character repeat** — REP
-- **ESC sequences** — IND, NEL, RI, HTS, RIS
-- **Scroll regions** — DECSTBM
-- **Alternate buffer** — DECSET 1049 / DECRST 1049
+| Category | Sequences |
+|---|---|
+| SGR colors | 16-color, 256-color (`38;5;n`), 24-bit RGB (`38;2;r;g;b`) |
+| SGR attributes | bold, italic, underline, strikethrough, inverse, underline-style |
+| Cursor movement | CUU/CUD/CUF/CUB, CNL/CPL, CHA/CHT/CBT, VPA/VPR, HPA/HPR |
+| Line/char editing | IL, DL, ICH, DCH, ECH |
+| Scroll | SU (scroll up), SD (scroll down) |
+| Buffers | Alternate buffer switch, DECSC/DECRC |
+| Misc | REP (character repeat) |
 
-### Mode Flags
+### Performance Optimizations
 
-| Flag | Description |
-|------|-------------|
-| `applicationCursorKeys` | DECCKM — arrow keys send `\x1bOA` etc. |
-| `applicationKeypad` | DECNKM — keypad sends application sequences |
-| `bracketedPasteMode` | Wraps paste in `\x1b[200~` / `\x1b[201~` |
-| `mouseProtocol` | X10, normal, button, any |
-| `mouseEncoding` | Default, UTF-8, SGR, URXVT |
-| `sendFocusEvents` | Report focus in/out |
+- Pre-allocated `Uint8Array(4096)` for OSC string collection — avoids GC pressure
+- Read-ahead loops in hot path for `PARAM`, `OSC_PUT`, `DCS PUT` states
 
-### OSC Callbacks
+### OSC Sequence Callbacks
 
-| Method | Trigger | Payload |
-|--------|---------|--------|
-| `setTitleChangeCallback(cb)` | OSC 0, 1, 2 | `(title: string) => void` |
-| `setOsc52Callback(cb)` | OSC 52 | `(clipboard: string, write: boolean) => void` |
-| `setOsc4Callback(cb)` | OSC 4 | `(index: number, color?: string) => void` |
-| `setOsc7Callback(cb)` | OSC 7 | `(uri: string) => void` |
+All callbacks are registered via setter methods and called when the parser completes the respective OSC sequence.
 
-### OSC 7 — Current Working Directory
-
-OSC 7 is emitted by bash, zsh, and fish when the shell changes directory. The payload is a `(redacted) URI of the form `(hostname/redacted) `OSC 7 ; (file-URI) BEL` or `OSC 7 ; (file-URI) ST`
+#### OSC 0 / 1 / 2 — Window Title
 
 ```ts
-parser.setOsc7Callback((uri: string) => {
-  // uri is a (redacted) URI, e.g. "(hostname/redacted)  const path = new URL(uri).pathname;
-  console.log('Shell CWD changed to:', path);
-});
+parser.setTitleCallback((title: string) => void)
 ```
 
-Typical uses: updating tab titles, opening new panes in the current working directory, or populating a file-picker with the shell's CWD.
+Triggered by `\e]0;My Title\x07`, `\e]1;...`, `\e]2;...`.
 
-## Types
+#### OSC 4 — Indexed Color Palette
+
+```ts
+parser.setOsc4Callback((index: number, spec: string | null) => void)
+```
+
+- `spec === null` — query: report current color for `index`
+- `spec` is a color string — set color `index` to `spec` (e.g. `"rgb:ff/00/00"`)
+
+#### OSC 7 — Shell Working Directory
+
+```ts
+parser.setOsc7Callback((uri: string) => void)
+```
+
+Shells emit `\e]7;(host/redacted) to notify the terminal of the current directory. Useful for opening new tabs in the same directory.
+
+#### OSC 10 — Foreground Color
+
+```ts
+parser.setOsc10Callback((spec: string | null) => void)
+```
+
+- `spec === null` — query current foreground color
+- `spec` string — set foreground color
+
+#### OSC 11 — Background Color
+
+```ts
+parser.setOsc11Callback((spec: string | null) => void)
+```
+
+Same signature as OSC 10 but for background color.
+
+#### OSC 12 — Cursor Color
+
+```ts
+parser.setOsc12Callback((spec: string | null) => void)
+```
+
+Same signature; controls the cursor color independently of foreground.
+
+#### OSC 52 — Clipboard
+
+```ts
+parser.setOsc52Callback((selection: string, data: string | null) => void)
+```
+
+- `data === null` — read (query) clipboard; terminal should respond with the current clipboard contents encoded as base64
+- `data` is a base64 string — write the decoded content to the clipboard
+- `selection` identifies the clipboard target (e.g. `"c"` for primary clipboard)
+
+#### OSC 104 — Reset Color Palette
+
+```ts
+parser.setOsc104Callback((index: number) => void)
+```
+
+- `index === -1` — reset all 256 palette entries to defaults
+- `index` in 0–255 — reset that specific palette entry
+
+## Exported Types
 
 **Source:** [`packages/core/src/types.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/types.ts)
 
-### CursorState
-
 ```ts
+enum DirtyState {
+  NONE    = 0,
+  PARTIAL = 1,
+  FULL    = 2,
+}
+
 interface CursorState {
   row: number;
   col: number;
@@ -200,41 +310,32 @@ interface CursorState {
   style: 'block' | 'underline' | 'bar';
   wrapPending: boolean;
 }
-```
 
-### TerminalOptions
-
-```ts
 interface TerminalOptions {
   cols: number;
   rows: number;
   scrollback: number;
-  theme?: Partial(Theme);
+  theme?: Theme;
 }
-```
 
-### Theme
-
-All 20 color fields:
-
-```ts
 interface Theme {
   foreground: string;
   background: string;
   cursor: string;
   cursorAccent: string;
   selectionBackground: string;
-  // 8 standard ANSI colors: black, red, green, yellow, blue, magenta, cyan, white
-  // 8 bright variants: brightBlack … brightWhite
+  // 16 ANSI colors:
+  black: string;   red: string;     green: string;   yellow: string;
+  blue: string;    magenta: string; cyan: string;    white: string;
+  brightBlack: string;   brightRed: string;   brightGreen: string;
+  brightYellow: string;  brightBlue: string;  brightMagenta: string;
+  brightCyan: string;    brightWhite: string;
+}
+
+const DEFAULT_THEME: Theme; // exported constant
+
+interface SelectionState {
+  anchor: { row: number; col: number };
+  focus:  { row: number; col: number };
 }
 ```
-
-`DEFAULT_THEME` ships VS Code Dark colors.
-
-### DirtyState Enum
-
-| Value | Meaning |
-|-------|---------|
-| `NONE = 0` | No dirty rows |
-| `PARTIAL = 1` | Some rows dirty |
-| `FULL = 2` | All rows dirty |

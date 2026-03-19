@@ -1,80 +1,136 @@
-## Getting Started
+Contributions are welcome. This document covers monorepo setup, the development workflow, testing, and code style.
 
-```sh
+## Monorepo Structure
+
+```
+react-term/
+├── packages/
+│   ├── core/       — `@react-term/core`  (cell grid, VT parser, buffer)
+│   ├── web/        — `@react-term/web`   (renderers, workers, addons)
+│   ├── react/      — `@react-term/react` (React components)
+│   └── native/     — `@react-term/native` (React Native, Skia)
+├── pnpm-workspace.yaml
+├── package.json
+├── tsconfig.base.json
+├── biome.json
+└── vitest.config.ts
+```
+
+Each package has its own `package.json`, `tsconfig.json`, `src/`, and `tests/` directories.
+
+## Setup
+
+```bash
+# Install pnpm if needed
+npm install -g pnpm
+
+# Clone and install
 git clone https://github.com/rahulpandita/react-term.git
 cd react-term
 pnpm install
-pnpm typecheck        # type-check all packages
-pnpm dev              # demo app with local echo
-pnpm start            # demo app with PTY server
 ```
 
-## Workspace Structure
+Workspace symlinks are set up automatically by pnpm. You can import `@react-term/core` in `packages/web` without publishing.
 
-| Directory | Contents |
-|-----------|----------|
-| `packages/core/` | Cell grid (SAB), VT parser, buffer management |
-| `packages/web/` | Canvas 2D, WebGL2 renderers, Web Workers, addons |
-| `packages/react/` | `Terminal` and `TerminalPane` React components |
-| `packages/native/` | React Native component, Skia renderer, gesture/keyboard input |
-| `packages/demo/` | Demo application |
-| `packages/bench/` | Parser benchmarks (vitest bench) |
-| `packages/e2e-bench/` | End-to-end Playwright benchmarks |
+## Development
+
+```bash
+# Start the demo app with hot-reload
+pnpm dev
+
+# Build all packages
+pnpm build
+
+# Run all tests
+pnpm test
+
+# Run tests for a specific package
+cd packages/core && pnpm test
+```
 
 ## Running Tests
 
-```sh
-# All packages
+Tests use [Vitest]((vitest.dev/redacted) configured at the repo root via [`vitest.config.ts`](https://github.com/rahulpandita/react-term/blob/main/vitest.config.ts).
+
+```bash
+# Run all tests once
 pnpm test
 
-# Single package
-pnpm --filter `@react-term/core` test
-pnpm --filter `@react-term/web` test
+# Watch mode
+pnpm test --watch
+
+# Coverage report
+pnpm test --coverage
 ```
 
-Tests live alongside source files in each package directory. The vitest configuration is at [`vitest.config.ts`](https://github.com/rahulpandita/react-term/blob/main/vitest.config.ts).
+### Adding Tests
+
+- Unit tests live in `packages/(name)/tests/`
+- Name test files `*.test.ts` or `*.spec.ts`
+- Use Vitest's `describe` / `it` / `expect` API
+- `@react-term/core` tests do not need DOM globals; mark tests that require a browser environment with `@vitest-environment jsdom`
+
+```ts
+import { describe, it, expect } from 'vitest';
+import { CellGrid } from '../src/cell-grid';
+
+describe('CellGrid', () => {
+  it('marks a row dirty after setCell', () => {
+    const grid = new CellGrid(80, 24);
+    grid.setCell(0, 0, 0x41, 0);
+    expect(grid.isDirty(0)).toBe(true);
+  });
+});
+```
 
 ## Code Style
 
-react-term uses [Biome]((biomejs.dev/redacted) for formatting and linting, and TypeScript strict mode for type checking.
+This project uses [Biome]((biomejs.dev/redacted) for linting and formatting. Configuration is in [`biome.json`](https://github.com/rahulpandita/react-term/blob/main/biome.json).
 
-```sh
-pnpm lint          # check for lint errors
-pnpm lint:fix      # auto-fix lint errors
-pnpm typecheck     # run tsc --noEmit across all packages
+```bash
+# Check (lint + format check)
+pnpx biome check .
+
+# Fix auto-fixable issues
+pnpx biome check --apply .
 ```
 
-Install the pre-commit hook (runs lint-staged on staged files):
+Key style conventions:
 
-```sh
-git config core.hooksPath .githooks
+- TypeScript strict mode throughout
+- No default exports except React components
+- Prefer `const` and immutable patterns in hot paths
+- Avoid allocations in the parser hot path (reuse buffers, use typed arrays)
+
+## TypeScript
+
+Root [`tsconfig.json`](https://github.com/rahulpandita/react-term/blob/main/tsconfig.json) extends [`tsconfig.base.json`](https://github.com/rahulpandita/react-term/blob/main/tsconfig.base.json). Each package's `tsconfig.json` extends the base.
+
+Build references are used for incremental compilation:
+
+```json
+// packages/web/tsconfig.json
+{
+  "extends": "../../tsconfig.base.json",
+  "references": [{ "path": "../core" }]
+}
 ```
-
-### Rules
-
-- No `any` (TypeScript strict mode)
-- Biome formatting is enforced — run `pnpm lint:fix` before committing
-- Tests are required for new public APIs
 
 ## CI Pipeline
 
-Every pull request runs:
+CI runs on every pull request and push to `main`:
 
-1. `pnpm install`
-2. `pnpm typecheck`
-3. `pnpm lint`
-4. `pnpm test`
+1. `pnpm install` — install dependencies
+2. `pnpx biome check .` — lint and format check
+3. `pnpm build` — compile all packages
+4. `pnpm test` — run all tests
 
-A separate benchmark CI job runs both unit benchmarks (`@react-term/bench`) and end-to-end benchmarks (`@react-term/e2e-bench`) and posts a throughput comparison summary to the PR.
+All checks must pass before merging.
 
-## Benchmarking
+## Pull Request Guidelines
 
-```sh
-# Parser unit benchmarks
-pnpm --filter `@react-term/bench` bench
-
-# End-to-end benchmarks vs xterm.js
-pnpm --filter `@react-term/e2e-bench` bench
-```
-
-Benchmark results are committed to `packages/bench/results/` and `packages/e2e-bench/results/` so regressions are visible in diffs.
+- Target the `main` branch
+- One logical change per PR
+- Add or update tests for any behaviour change
+- Update relevant wiki pages if the public API changes
+- Pass all CI checks

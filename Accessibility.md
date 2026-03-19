@@ -1,59 +1,72 @@
-react-term provides screen reader support through a parallel ARIA DOM that mirrors the terminal's visible content. This approach keeps the visual canvas layer unchanged while giving assistive technologies a navigable text representation.
+react-term maintains a **parallel DOM** that mirrors the visible terminal content for screen readers and assistive technologies.
 
 ## AccessibilityManager
 
 **Source:** [`packages/web/src/accessibility.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/accessibility.ts)
 
-`AccessibilityManager` maintains an off-screen ARIA grid element that is accessible to screen readers but invisible to sighted users.
+### Parallel DOM Structure
 
-### DOM Structure
+A visually-hidden container is inserted alongside the `(canvas)` element:
 
 ```html
-
-(div role="grid" aria-label="Terminal output" aria-readonly="true")
-  (div role="row" aria-posinset="1" aria-setsize="24")
-    <span role="gridcell">text content of row 1…</span>
+(div
+  role="grid"
+  aria-label="Terminal output"
+  aria-readonly="true"
+  style="position:absolute; left:-9999px; top:-9999px;"
+)
+  (div role="row")
+    <span role="gridcell">ls -la</span>
+    <span role="gridcell"> </span>
+    ...
   (/div)
-  
+  ...
 (/div)
 ```
 
-The container uses `clip: rect(0 0 0 0)` and `clipPath: inset(50%)` rather than `display:none` or `visibility:hidden`. This renders the element invisible to sighted users while keeping it in the accessibility tree.
-
-ARIA attributes on each row:
-- `role="row"`
-- `aria-posinset` — 1-based row index
-- `aria-setsize` — total number of rows
+| ARIA attribute | Value | Purpose |
+|---|---|---|
+| `role="grid"` | container | Identifies the terminal as a grid widget |
+| `aria-label` | `"Terminal output"` | Announces the widget to screen reader users |
+| `aria-readonly="true"` | container | Signals that the content is read-only |
+| `role="row"` | per row | One element per visible terminal row |
+| `role="gridcell"` | per cell | Individual character cells |
 
 ### Throttled Updates
 
-`update()` is called on every render frame but internally throttles DOM mutations to **10 Hz (100 ms)**. Only rows marked dirty in the `CellGrid` are updated, avoiding full redraws on every frame.
+The parallel DOM is updated at a maximum rate of **10 Hz** (every 100 ms) to avoid excessive CPU usage when the terminal is receiving high-speed output (e.g., log tailing, build output).
 
-### Key Methods
-
-| Method | Description |
-|--------|-------------|
-| `update()` | Called each render frame; applies throttled dirty-row updates |
-| `setGrid(grid, rows, cols)` | Called on terminal resize to re-sync the ARIA grid |
-| `dispose()` | Remove the ARIA container from the DOM |
-
-`AccessibilityManager` is instantiated automatically by `WebTerminal` during initialization.
-
-## Live Region
-
-A `role="log"` element with `aria-live="polite"` is appended alongside the ARIA grid. It is used for programmatic announcements (e.g., connection status, bell events).
+Updates are batched: `notifyUpdate()` schedules a DOM refresh; if called again before the 100 ms window expires, the pending update absorbs the new content.
 
 ```ts
-accessibilityManager.announce('Connected to server', 'polite');
-accessibilityManager.announce('Session terminated', 'assertive');
+accessibilityManager.notifyUpdate(); // call after each render frame
+accessibilityManager.dispose();       // removes the DOM node and clears timers
 ```
 
-The live region is capped at **20 child nodes** to prevent unbounded DOM growth. Oldest nodes are removed when the cap is exceeded.
-
-## extractRowText Utility
+### Text Extraction
 
 ```ts
 extractRowText(grid: CellGrid, row: number): string
 ```
 
-Extracts the plain text content of a single row from a `CellGrid`, trimming trailing whitespace. Used internally by `AccessibilityManager` to populate row elements.
+Extracted text strips trailing whitespace and handles wide (double-width) characters by skipping the phantom second cell. This produces clean text for screen reader announcement.
+
+## Enabling Screen Reader Support
+
+The `AccessibilityManager` is instantiated automatically by `WebTerminal`. No additional configuration is required. Screen readers (NVDA, JAWS, VoiceOver, Orca) will discover the `role="grid"` element and can navigate rows and cells.
+
+### Browser Behavior
+
+- **NVDA / JAWS (Windows)** — navigate the grid with arrow keys; each `gridcell` is read aloud
+- **VoiceOver (macOS/iOS)** — supports grid navigation; swipe or arrow through rows
+- **Orca (Linux)** — reads `gridcell` content in browse mode
+
+### Keyboard Focus
+
+The terminal `(canvas)` element receives `tabindex="0"` so it is focusable via keyboard. When focused, key events are captured for terminal input. Screen reader users can switch between the canvas (for input) and the parallel DOM (for reading output).
+
+## Limitations
+
+- The parallel DOM reflects only the **visible viewport** rows, not scrollback history
+- High-frequency output is throttled; at very high data rates some intermediate content may not be announced
+- Color and style attributes (bold, italic, SGR colors) are not reflected in the ARIA DOM — only plain text
