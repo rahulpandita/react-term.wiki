@@ -1,136 +1,106 @@
-Contributions are welcome. This document covers monorepo setup, the development workflow, testing, and code style.
-
-## Monorepo Structure
-
-```
-react-term/
-├── packages/
-│   ├── core/       — `@react-term/core`  (cell grid, VT parser, buffer)
-│   ├── web/        — `@react-term/web`   (renderers, workers, addons)
-│   ├── react/      — `@react-term/react` (React components)
-│   └── native/     — `@react-term/native` (React Native, Skia)
-├── pnpm-workspace.yaml
-├── package.json
-├── tsconfig.base.json
-├── biome.json
-└── vitest.config.ts
-```
-
-Each package has its own `package.json`, `tsconfig.json`, `src/`, and `tests/` directories.
+react-term uses pnpm workspaces. All packages live under `packages/` and share a root `vitest` configuration and Biome linter.
 
 ## Setup
 
 ```bash
-# Install pnpm if needed
-npm install -g pnpm
-
-# Clone and install
 git clone https://github.com/rahulpandita/react-term.git
 cd react-term
 pnpm install
 ```
 
-Workspace symlinks are set up automatically by pnpm. You can import `@react-term/core` in `packages/web` without publishing.
+## Package Structure
 
-## Development
+| Directory | Package | Contents |
+|-----------|---------|----------|
+| [`packages/core`](https://github.com/rahulpandita/react-term/tree/main/packages/core) | `@react-term/core` | CellGrid, VTParser, Buffer, types |
+| [`packages/web`](https://github.com/rahulpandita/react-term/tree/main/packages/web) | `@react-term/web` | WebTerminal, renderers, workers, addons |
+| [`packages/react`](https://github.com/rahulpandita/react-term/tree/main/packages/react) | `@react-term/react` | Terminal, TerminalPane React components |
+| [`packages/native`](https://github.com/rahulpandita/react-term/tree/main/packages/native) | `@react-term/native` | NativeTerminal, SkiaRenderer, input handlers |
 
-```bash
-# Start the demo app with hot-reload
-pnpm dev
+## Scripts
 
-# Build all packages
-pnpm build
-
-# Run all tests
-pnpm test
-
-# Run tests for a specific package
-cd packages/core && pnpm test
-```
-
-## Running Tests
-
-Tests use [Vitest]((vitest.dev/redacted) configured at the repo root via [`vitest.config.ts`](https://github.com/rahulpandita/react-term/blob/main/vitest.config.ts).
+Run from the repository root:
 
 ```bash
-# Run all tests once
-pnpm test
-
-# Watch mode
-pnpm test --watch
-
-# Coverage report
-pnpm test --coverage
+pnpm test          # Run all tests with vitest
+pnpm lint          # Lint all packages with Biome
+pnpm lint:fix      # Lint and auto-fix
+pnpm typecheck     # TypeScript type checking
+pnpm dev           # Start demo (local echo, no PTY server)
+pnpm start         # Start demo with PTY server
 ```
 
-### Adding Tests
+## Tests
 
-- Unit tests live in `packages/(name)/tests/`
-- Name test files `*.test.ts` or `*.spec.ts`
-- Use Vitest's `describe` / `it` / `expect` API
-- `@react-term/core` tests do not need DOM globals; mark tests that require a browser environment with `@vitest-environment jsdom`
+Tests use [vitest]((vitest.dev/redacted) with the configuration in [`vitest.config.ts`](https://github.com/rahulpandita/react-term/blob/main/vitest.config.ts).
 
-```ts
-import { describe, it, expect } from 'vitest';
-import { CellGrid } from '../src/cell-grid';
+The test pattern is `packages/*/src/**/*.test.ts`. Tests live in `packages/(pkg)/src/__tests__/` alongside source files.
 
-describe('CellGrid', () => {
-  it('marks a row dirty after setCell', () => {
-    const grid = new CellGrid(80, 24);
-    grid.setCell(0, 0, 0x41, 0);
-    expect(grid.isDirty(0)).toBe(true);
-  });
-});
+```
+packages/core/src/__tests__/
+  parser.test.ts           # VTParser state machine, SGR, OSC callbacks
+  cell-grid.test.ts        # CellGrid operations
+
+packages/web/src/__tests__/
+  renderer.test.ts
+  webgl-renderer.test.ts
+  worker-bridge.test.ts
+  render-bridge.test.ts
+  accessibility.test.ts
+  search-addon.test.ts
+  fit-addon.test.ts
+  web-links-addon.test.ts
+  integration.test.ts
+
+packages/react/src/__tests__/
+  Terminal.test.tsx
+  TerminalPane.test.tsx
+
+packages/native/src/__tests__/
+  skia-renderer.test.ts
+  gesture-handler.test.ts
+  keyboard-handler.test.ts
+```
+
+Run a single package's tests:
+
+```bash
+pnpm --filter `@react-term/core` test
 ```
 
 ## Code Style
 
-This project uses [Biome]((biomejs.dev/redacted) for linting and formatting. Configuration is in [`biome.json`](https://github.com/rahulpandita/react-term/blob/main/biome.json).
+Linting and formatting use [Biome]((biomejs.dev/redacted) (`biome.json` in the repository root).
 
 ```bash
-# Check (lint + format check)
-pnpx biome check .
-
-# Fix auto-fixable issues
-pnpx biome check --apply .
+pnpm lint        # Check
+pnpm lint:fix    # Fix automatically
 ```
 
-Key style conventions:
+Install the pre-commit hook once:
 
-- TypeScript strict mode throughout
-- No default exports except React components
-- Prefer `const` and immutable patterns in hot paths
-- Avoid allocations in the parser hot path (reuse buffers, use typed arrays)
-
-## TypeScript
-
-Root [`tsconfig.json`](https://github.com/rahulpandita/react-term/blob/main/tsconfig.json) extends [`tsconfig.base.json`](https://github.com/rahulpandita/react-term/blob/main/tsconfig.base.json). Each package's `tsconfig.json` extends the base.
-
-Build references are used for incremental compilation:
-
-```json
-// packages/web/tsconfig.json
-{
-  "extends": "../../tsconfig.base.json",
-  "references": [{ "path": "../core" }]
-}
+```bash
+git config core.hooksPath .githooks
 ```
+
+TypeScript strict mode is enabled via `tsconfig.base.json`.
 
 ## CI Pipeline
 
-CI runs on every pull request and push to `main`:
+The CI workflow (`.github/workflows/ci.yml`) runs on every pull request and push to `main`:
 
-1. `pnpm install` — install dependencies
-2. `pnpx biome check .` — lint and format check
-3. `pnpm build` — compile all packages
-4. `pnpm test` — run all tests
+1. Install dependencies with `pnpm install`
+2. Type check with `pnpm typecheck`
+3. Lint with `pnpm lint`
+4. Run the full test suite with `pnpm test`
 
-All checks must pass before merging.
+A benchmark CI workflow (`.github/workflows/benchmark.yml`) runs parser and end-to-end benchmarks and posts a throughput summary table to the Actions run page.
 
-## Pull Request Guidelines
+## Agentic Workflows
 
-- Target the `main` branch
-- One logical change per PR
-- Add or update tests for any behaviour change
-- Update relevant wiki pages if the public API changes
-- Pass all CI checks
+| Workflow | Trigger | Purpose |
+|----------|---------|----------|
+| Daily Documentation Updater | Daily / PR merge | Opens draft PRs to keep docs current |
+| Agentic Wiki Writer | PR merge / manual | Generates GitHub wiki from `PAGES.md` |
+| Daily Test Improver | Daily / `/test-assist` comment | Adds unit tests for untested code paths |
+| Daily Feature Improver | Daily / `/feature-assist` comment | Incrementally adds terminal protocol features |

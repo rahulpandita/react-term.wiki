@@ -1,43 +1,49 @@
-This guide covers installation, required browser configuration, rendering strategy selection, and connecting the terminal to a PTY or WebSocket.
+This guide walks through installing react-term, configuring your build environment, and connecting the terminal to a PTY or WebSocket.
 
 ## Prerequisites
 
-- **Node.js** ≥ 18
-- **pnpm** (or npm/yarn)
-- A browser or Node environment that supports `SharedArrayBuffer` (requires cross-origin isolation — see below)
-- For WebGL2: a browser with `WebGL2RenderingContext` support (all modern browsers)
+- **Node.js** 18 or later
+- **pnpm** 8 or later (for monorepo development; any package manager works for consumers)
+- **Cross-origin isolation** — required for `SharedArrayBuffer` (full off-main-thread mode)
 
-## Installation
+Cross-origin isolation requires your server to send:
 
-Install the packages you need:
-
-```bash
-# React web app
-npm install `@react-term/react` `@react-term/web` `@react-term/core`
-
-# React Native app
-npm install `@react-term/native` `@react-term/core`
-
-# Web (no React)
-npm install `@react-term/web` `@react-term/core`
-```
-
-## Cross-Origin Isolation
-
-`SharedArrayBuffer` — required for the Full Worker and Parser Worker rendering strategies — is only available in [cross-origin isolated]((developer.mozilla.org/redacted) contexts.
-
-You must serve your page with these HTTP headers:
-
-```
+```http
 Cross-Origin-Opener-Policy: same-origin
 Cross-Origin-Embedder-Policy: require-corp
 ```
 
-**Express / Node:**
+Without these headers, react-term automatically falls back to the Canvas 2D main-thread renderer.
+
+## Installation
+
+For a React web application:
+
+```bash
+npm install `@react-term/react` `@react-term/web` `@react-term/core`
+# or
+yarn add `@react-term/react` `@react-term/web` `@react-term/core`
+# or
+pnpm add `@react-term/react` `@react-term/web` `@react-term/core`
+```
+
+For a React Native application:
+
+```bash
+npm install `@react-term/native` `@react-term/core`
+# Peer dependency for rendering:
+npm install `@shopify/react-native-skia`
+```
+
+## Configuration
+
+To enable `SharedArrayBuffer` (required for the Full Worker and Parser Worker rendering strategies), your server must send the COOP/COEP headers.
+
+**Express:**
 
 ```js
-app.use((_req, res, next) => {
-  res.setHeader('Cross-Origin-Opener-Policy',  'same-origin');
+app.use((req, res, next) => {
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
   res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
   next();
 });
@@ -46,152 +52,75 @@ app.use((_req, res, next) => {
 **Vite (`vite.config.ts`):**
 
 ```ts
-export default {
+import { defineConfig } from 'vite';
+
+export default defineConfig({
   server: {
     headers: {
-      'Cross-Origin-Opener-Policy':  'same-origin',
+      'Cross-Origin-Opener-Policy': 'same-origin',
       'Cross-Origin-Embedder-Policy': 'require-corp',
     },
+  },
+});
+```
+
+**Next.js (`next.config.js`):**
+
+```js
+module.exports = {
+  async headers() {
+    return [
+      {
+        source: '/(.*)',
+        headers: [
+          { key: 'Cross-Origin-Opener-Policy', value: 'same-origin' },
+          { key: 'Cross-Origin-Embedder-Policy', value: 'require-corp' },
+        ],
+      },
+    ];
   },
 };
 ```
 
-**nginx:**
+> **Note:** If COOP/COEP headers cannot be set (e.g., on a static CDN), react-term automatically falls back to Canvas 2D rendering on the main thread.
 
-```nginx
-add_header Cross-Origin-Opener-Policy  "same-origin";
-add_header Cross-Origin-Embedder-Policy "require-corp";
-```
+For a full description of rendering strategies and how to force a specific mode, see [[Rendering]].
 
-If cross-origin isolation is not possible (e.g., you embed third-party iframes), react-term automatically falls back to the Canvas 2D main-thread renderer.
+## Connecting to a PTY or WebSocket
 
-## Rendering Strategy Configuration
-
-The default `'auto'` strategy picks the best available option:
-
-| `renderMode` | `renderer` | Result |
-|---|---|---|
-| `'auto'` | `'auto'` | Best available (Full Worker → Parser Worker → Canvas2D) |
-| `'main'` | `'webgl'` | WebGL2 on main thread (no OffscreenCanvas) |
-| `'main'` | `'canvas2d'` | Canvas2D on main thread (maximum compatibility) |
-| `'offscreen'` | `'auto'` | Force OffscreenCanvas render worker (requires SAB) |
-
-See [[Rendering|Rendering]] for a detailed explanation of each strategy.
-
-## Minimal React Usage
+Pass an `onData` callback to forward user input to your backend, and write received data back to the terminal:
 
 ```tsx
-import { Terminal, type TerminalHandle } from '`@react-term/react`';
 import { useRef, useEffect } from 'react';
+import { Terminal } from '`@react-term/react`';
+import type { TerminalHandle } from '`@react-term/react`';
 
-export default function App() {
-  const term = useRef(TerminalHandle)(null);
+function App() {
+  const termRef = useRef(TerminalHandle)(null);
 
   useEffect(() => {
-    // Write a welcome message when the component mounts
-    term.current?.write('\x1b[1;32mWelcome to react-term!\x1b[0m\r\n');
-  }, []);
+    const ws = new WebSocket('wss://your-server/pty');
 
-  return (
-    (div style={{ width: 800, height: 500 }})
-      (Terminal
-        ref={term}
-        cols={80}
-        rows={24}
-        onData={(data) =) console.log('user typed:', data)}
-      />
-    (/div)
-  );
-}
-```
-
-## Connecting to a PTY via WebSocket
-
-```tsx
-import { Terminal, type TerminalHandle } from '`@react-term/react`';
-import { useRef, useEffect } from 'react';
-
-export default function PtyTerminal() {
-  const term = useRef(TerminalHandle)(null);
-  const ws   = useRef(WebSocket | null)(null);
-
-  useEffect(() => {
-    const socket = new WebSocket('wss://your-server/pty');
-    socket.binaryType = 'arraybuffer';
-    ws.current = socket;
-
-    socket.onmessage = (event) => {
-      const data = event.data instanceof ArrayBuffer
-        ? new Uint8Array(event.data)
-        : event.data;
-      term.current?.write(data);
+    ws.onmessage = (event) => {
+      if (event.data instanceof ArrayBuffer) {
+        termRef.current?.write(new Uint8Array(event.data));
+      } else {
+        termRef.current?.write(event.data);
+      }
     };
 
-    socket.onclose = () => {
-      term.current?.write('\r\n\x1b[31m[disconnected]\x1b[0m\r\n');
-    };
-
-    return () => socket.close();
+    return () => ws.close();
   }, []);
 
   return (
     (Terminal
-      ref={term}
-      cols={80}
-      rows={24}
-      onData={(data) =) ws.current?.send(data)}
-      onResize={(cols, rows) => {
-        ws.current?.send(JSON.stringify({ type: 'resize', cols, rows }));
-      }}
-      onTitleChange={(title) => {
-        document.title = title;
-      }}
+      ref={termRef}
       autoFit
+      onData={(data) =) ws.send(data)}
+      onResize={({ cols, rows }) =>
+        ws.send(JSON.stringify({ type: 'resize', cols, rows }))
+      }
     />
   );
 }
-```
-
-## Using WebTerminal Directly (without React)
-
-```ts
-import { WebTerminal } from '`@react-term/web`';
-
-const container = document.getElementById('terminal')!;
-
-const terminal = new WebTerminal({
-  cols: 80,
-  rows: 24,
-  fontSize: 15,
-  fontFamily: 'Menlo, monospace',
-  onData: (data) => socket.send(data),
-  onTitleChange: (title) => (document.title = title),
-});
-
-terminal.attach(container);
-
-socket.onmessage = (e) => terminal.write(e.data);
-```
-
-## Theme Customization
-
-```tsx
-import { DEFAULT_THEME } from '`@react-term/core`';
-
-(Terminal
-  theme={{
-    ...DEFAULT_THEME,
-    background: '#1e1e2e',
-    foreground: '#cdd6f4',
-    cursor:     '#f5e0dc',
-    black:      '#45475a',
-    red:        '#f38ba8',
-    green:      '#a6e3a1',
-    yellow:     '#f9e2af',
-    blue:       '#89b4fa',
-    magenta:    '#f5c2e7',
-    cyan:       '#94e2d5',
-    white:      '#bac2de',
-  }}
-/)
 ```
