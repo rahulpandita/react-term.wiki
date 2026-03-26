@@ -1,4 +1,4 @@
 These pages provide compact documentation indexes for AI coding agents.
 
-- [[AGENTS.md|AGENTSmd]] — A compact `AGENTS.md` file you can drop into your repository root to give AI assistants structured access to this project's documentation.
-- [[llms.txt|llmstxt]] — An `llms.txt` sitemap for LLM discovery.
+- [[AGENTS.md|AGENTSmd]] — ready-to-use `AGENTS.md` file for your repository root
+- [[llms.txt|llmstxt]] — ready-to-use `llms.txt` sitemap for LLMs

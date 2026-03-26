@@ -1,47 +1,36 @@
-react-term maintains a parallel off-screen DOM tree that mirrors the terminal content, enabling screen readers and other assistive technologies to access terminal output.
+react-term maintains a parallel DOM structure alongside the canvas element, providing a text representation of terminal content for screen readers and assistive technology.
 
 ## AccessibilityManager
 
-[`AccessibilityManager`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/accessibility.ts) builds and maintains the accessibility tree. It is instantiated automatically by `WebTerminal` when a terminal is created.
+[`AccessibilityManager`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/accessibility.ts) is responsible for keeping the accessibility tree in sync with terminal output.
 
-## ARIA Structure
+### Architecture
 
-| Element | Role | Purpose |
-|---------|------|----------|
-| Container `(div)` | `grid` | Terminal grid container |
-| Row `(div)` elements | `row` | One element per terminal row |
-| Live region `(div)` | `log` + `aria-live="polite"` | Announces new output to screen readers |
-
-The container is positioned off-screen using absolute positioning and `pointer-events: none` — it is visible to assistive technology but does not interfere with canvas rendering.
-
-## Update Throttling
-
-Updates are throttled to **10 Hz** (100 ms intervals) to avoid excessive CPU usage. When multiple writes arrive within a throttle window, the accessibility tree is updated once at the end of the window with the latest terminal state.
-
-```ts
-private static readonly THROTTLE_MS = 100;
+```mermaid
+flowchart LR
+  A[Terminal Canvas] --> B[AccessibilityManager]
+  B --> C[Parallel DOM]
+  C --> D[Screen Reader]
+  B --> E["extractRowText(row)
+reads from CellGrid"]
 ```
 
-## Row Text Extraction
+The parallel DOM is a set of hidden `(div)` elements positioned over the canvas. Each row of the terminal has a corresponding DOM node. When rows are marked dirty after rendering, `AccessibilityManager` reads the new text content from the `CellGrid` using `extractRowText` and updates the corresponding DOM nodes.
 
-`extractRowText(grid, row)` converts a row of `CellGrid` codepoints to a plain string, trimming trailing whitespace for cleaner screen reader output:
+### ARIA Attributes
 
-```ts
-export function extractRowText(grid: CellGrid, row: number): string {
-  const cols = grid.cols;
-  let text = '';
-  for (let col = 0; col < cols; col++) {
-    const cp = grid.getCodepoint(row, col);
-    text += cp > 0x20 ? String.fromCodePoint(cp) : ' ';
-  }
-  return text.replace(/\s+$/, '');
-}
-```
+| Element | Role / Attribute | Purpose |
+|---------|-----------------|--------|
+| Terminal container | `role="terminal"` | Identifies the region to assistive technology |
+| Row nodes | `aria-label` | Contains the text content of the row |
+| Live region | `aria-live="polite"` | Announces new output without interrupting the user |
 
-## Screen Reader Announcements
+### Throttled Updates
 
-The ARIA live region (`aria-live="polite"`) receives the text content of newly written rows. Screen readers (NVDA, VoiceOver, Orca) announce new output without interrupting the user.
+Accessibility DOM updates are throttled to avoid overwhelming screen readers during high-throughput output. Only rows that have been marked dirty since the last update are processed.
 
-## Browser Compatibility
+## Screen Reader Support
 
-The parallel DOM approach is compatible with all modern screen readers and requires no special browser APIs beyond standard DOM. It does not depend on `SharedArrayBuffer` or `OffscreenCanvas` availability.
+- New terminal output is announced via an ARIA live region at a controlled rate
+- Existing terminal content is navigable via standard assistive technology browsing
+- The canvas itself is hidden from the accessibility tree (`aria-hidden="true"`) to prevent duplicate announcements

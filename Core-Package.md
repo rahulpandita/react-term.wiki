@@ -1,231 +1,262 @@
-The [`@react-term/core`](https://github.com/rahulpandita/react-term/tree/main/packages/core) package provides the terminal's data layer: the SharedArrayBuffer-backed cell grid, the VT100/ANSI parser, and the buffer management classes.
+`@react-term/core` provides the cell grid, VT parser, and buffer management. It has no browser dependencies and can run in any JavaScript environment including Web Workers and Node.js.
+
+Source: [`packages/core/src/`](https://github.com/rahulpandita/react-term/tree/main/packages/core/src)
 
 ## CellGrid
 
-[`CellGrid`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/cell-grid.ts) is the shared memory store for all terminal cell data. It uses a `SharedArrayBuffer` when `crossOriginIsolated` is true, falling back to a plain `ArrayBuffer`.
+[`CellGrid`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/cell-grid.ts) backs the terminal display with a `SharedArrayBuffer`, enabling zero-copy sharing between the parser worker and the render worker.
 
-### Cell Layout
+### Cell Format
 
-Each cell occupies 2 × `Uint32` (8 bytes):
+Each cell is two `Uint32` values:
 
-| Word | Bits | Field |
-|------|------|-------|
-| Word 0 | 0–20 | Unicode codepoint |
-| Word 0 | 21 | fg-is-RGB flag |
-| Word 0 | 22 | bg-is-RGB flag |
-| Word 0 | 23–30 | fg color index (0–255) |
-| Word 1 | 0–7 | bg color index (0–255) |
-| Word 1 | 8 | bold |
-| Word 1 | 9 | italic |
-| Word 1 | 10 | underline |
-| Word 1 | 11 | strikethrough |
-| Word 1 | 14 | inverse |
-| Word 1 | 15 | wide character |
+| Word | Bits | Content |
+|------|------|---------|
+| 0 | 31–21 | Attributes (bold, italic, underline, inverse, blink, …) |
+| 0 | 20–0 | Unicode codepoint |
+| 1 | 31–16 | Foreground RGB (packed) |
+| 1 | 15–0 | Background RGB (packed) |
 
-RGB colors are stored in a companion `rgbColors: Uint32Array` (512 entries — 256 fg, 256 bg). This avoids cell bloat while still supporting truecolor.
+### Dirty Row Tracking
 
-### Circular Row Buffer
+An `Int32Array` segment of the same SAB holds one dirty flag per row. The parser sets flags atomically via `Atomics.store`; the renderer reads and clears them. `Int32Array` is required because the Web Atomics API only supports ≥32-bit integer typed arrays.
 
-Scrolling uses a circular buffer offset (`rowOffsetData`) so that full-screen scroll is O(1) — the offset rotates rather than copying all cell data.
+### Key Methods
 
-### Dirty Row Signaling
-
-`dirtyRows: Int32Array` tracks which rows need repainting. The parser marks rows dirty with `Atomics.store`; renderers read with `Atomics.load` for lock-free cross-worker coordination.
-
-### Cursor Data
-
-`cursorData: Int32Array` stores `[row, col, visible, style]` in the SAB so the render worker can read cursor state without a message round-trip.
+| Method | Description |
+|--------|-------------|
+| `getCell(row, col)` | Returns a `CellData` view for a cell |
+| `setCell(row, col, cp, attrs, fg, bg)` | Writes a cell |
+| `clearRow(row)` | Clears a full row to the default cell |
+| `clearRowRaw(row)` | Batched dirty-mark variant for bulk operations |
+| `copyWithin(dest, src, count)` | O(H) zero-alloc row copy (used by `insertLines`/`deleteLines`) |
+| `markDirty(row)` | Marks a single row dirty |
+| `isDirty(row)` | Reads the dirty flag atomically |
 
 ## Buffer and BufferSet
 
-[`Buffer`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/buffer.ts) wraps a `CellGrid` with terminal state:
+[`Buffer`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/buffer.ts) represents a single terminal screen (normal or alternate). [`BufferSet`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/buffer.ts) manages switching between the two.
 
-- `cursor: CursorState` — current position, visibility, and style
-- `scrollTop` / `scrollBottom` — scroll region boundaries
-- `tabStops: Set(number)` — custom tab stop positions (default: every 8 columns)
-- `saveCursor()` / `restoreCursor()` — DECSC/DECRC cursor save and restore
-- `scrollUp()` / `scrollDown()` — O(1) for full-screen scroll, O(rows) for partial scroll regions
+### Buffer Features
 
-[`BufferSet`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/buffer.ts) manages two `Buffer` instances:
-
-- `normal` — the main screen buffer with scrollback
-- `alternate` — the alternate screen buffer (used by full-screen apps such as vim)
-- `scrollback: Uint32Array[]` — ring buffer of scrolled-off lines (up to `maxScrollback`)
-- `activateAlternate()` / `activateNormal()` — switch between buffers
+- Scroll regions (top/bottom margins)
+- Tab stops (set, clear, horizontal tab forward/backward)
+- Cursor save/restore (`DECSC` / `DECRC`)
+- Scrollback history
+- Alternate screen buffer (`?1049h` / `?1049l`)
 
 ## VTParser
 
-[`VTParser`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/parser/index.ts) implements the VT100/ANSI state machine using a table-driven approach (Paul Williams state machine with a pre-computed 14×256 lookup table).
+[`VTParser`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/parser/index.ts) is a table-driven VT100/ANSI state machine based on the Paul Williams state machine with a pre-computed 14×256 lookup table.
 
-### SGR Support
+### Properties
 
-- **Colors**: 16 named, 256-indexed (`\x1b[38;5;Nm`), and RGB truecolor (`\x1b[38;2;R;G;Bm`)
-- **Attributes**: bold, dim, italic, underline, strikethrough, inverse, hidden
-- **Reset**: `\x1b[0m` resets all attributes
+| Property | Type | Description |
+|----------|------|-------------|
+| `syncedOutput` | `boolean` | Current state of DEC mode 2026 (synchronized output). Reset to `false` by soft reset (DECSTR, `ESC [ ! p`). |
+| `bracketedPasteMode` | `boolean` | Current state of DEC mode 2004 (bracketed paste). |
+| `appCursorKeys` | `boolean` | DEC mode 1 — application cursor keys. |
+| `appKeypad` | `boolean` | DEC mode 66 — application keypad mode. |
 
-### Cursor Control
+### Supported Sequences
 
-CUU, CUD, CUF, CUB (cursor movement), CNL/CPL (next/previous line), CHA/VPA (absolute position), HPA/HPR/VPR (relative position), CHT/CBT (tab forward/backward), DECSC/DECRC (save/restore), DECSCUSR (cursor style), SM/RM (mode set/reset).
-
-### Buffer Control
-
-IL/DL (insert/delete lines), ICH/DCH (insert/delete characters), ECH (erase characters), SU/SD (scroll up/down), REP (repeat last codepoint), DECSTBM (scroll region), alternate buffer switching.
+- **SGR** — 16/256/RGB colors, bold, italic, underline, inverse, blink, strikethrough
+- **Cursor control** — CUU/CUD/CUF/CUB/CNL/CPL/CHA/CHT/CBT/VPA/VPR/HPA/HPR
+- **Line/char editing** — IL/DL/ICH/DCH/ECH
+- **Buffer scroll** — SU/SD
+- **Character repeat** — REP
+- **ESC sequences** — IND/NEL/RI/HTS/RIS
+- **DEC modes** — 1 (app cursor), 7 (auto wrap), 25 (cursor visible), 1049 (alt buffer), 2004 (bracketed paste), 2026 (synchronized output)
 
 ### OSC Callbacks
 
-`VTParser` exposes callback hooks for OSC sequences. All callbacks are optional — the parser silently ignores sequences with no registered callback.
-
-```ts
-import { VTParser } from '`@react-term/core`';
-const parser = new VTParser(bufferSet);
-```
-
-| Method | OSC Code | Trigger |
-|--------|----------|---------|
-| `setTitleChangeCallback(cb)` | 0, 1, 2 | Window title change |
-| `setOsc4Callback(cb)` | 4 | Color palette set/query |
-| `setOsc7Callback(cb)` | 7 | Shell working directory notification |
-| `setOsc8Callback(cb)` | 8 | Hyperlink open/close |
-| `setOsc10Callback(cb)` | 10 | Foreground color set/query |
-| `setOsc11Callback(cb)` | 11 | Background color set/query |
-| `setOsc12Callback(cb)` | 12 | Cursor color set/query |
-| `setOsc52Callback(cb)` | 52 | Clipboard read/write |
-| `setOsc104Callback(cb)` | 104 | Reset color palette |
-
-#### OSC 8 — Hyperlinks
-
-OSC 8 embeds clickable hyperlinks in terminal output. A hyperlink is opened with a URI and optional metadata; an empty URI closes the active link.
-
-| Sequence | Meaning |
-|----------|---------|
-| `ESC ] 8 ; params ; uri BEL` | Open hyperlink to `uri` |
-| `ESC ] 8 ; ; BEL` | Close the active hyperlink |
-
-`params` is a colon-separated list of `key=value` pairs (e.g. `id=link1:type=nav`), or an empty string if not provided.
-
-```ts
-parser.setOsc8Callback((params: string, uri: string) => {
-  if (uri === '') {
-    clearActiveLink();
-  } else {
-    setActiveLink({ uri, params });
-  }
-});
-```
+All OSC callbacks are registered on the `VTParser` instance.
 
 #### OSC 52 — Clipboard
 
 ```ts
 parser.setOsc52Callback((selection: string, data: string | null) => {
   if (data === null) {
-    // Query: respond with base64-encoded clipboard contents
+    // Query: respond with current clipboard contents (base64-encoded)
   } else {
+    // Write: decode and write to clipboard
     navigator.clipboard.writeText(atob(data));
   }
 });
 ```
 
-`selection` is the clipboard target (e.g. `'c'` for system clipboard). `data` is the raw base64 payload, or `null` for a query.
-
-#### OSC 7 — Working Directory
-
-```ts
-parser.setOsc7Callback((uri: string) => {
-  const path = new URL(uri).pathname;
-  console.log('CWD:', path);
-});
-```
-
-Emitted by modern shells (bash, zsh, fish) when the working directory changes. The payload is a `(redacted) URI.
+`selection` is the clipboard target (e.g. `'c'` for system clipboard, `'p'` for primary). `data` is the base64 payload for writes, or `null` for a query.
 
 #### OSC 4 / 104 — Color Palette
 
 ```ts
 parser.setOsc4Callback((index: number, spec: string | null) => {
   if (spec === null) {
-    // Query: respond with current palette color for `index`
+    // Query: respond with color for palette index
   } else {
-    updatePaletteColor(index, spec); // spec: 'rgb:ff/00/00'
+    // Set: apply color spec at palette index (0–255)
+    updatePaletteColor(index, spec);
   }
 });
 
 parser.setOsc104Callback((index: number) => {
-  // index === -1: reset all; 0-255: reset specific entry
-  resetPaletteColor(index);
+  if (index === -1) resetEntirePalette();    // reset all 256 entries
+  else resetPaletteEntry(index);            // reset single entry (0–255)
 });
 ```
 
-### Parser Runtime API
+OSC 104 is the counterpart to OSC 4. `index === -1` means reset all 256 palette entries. OSC 4 supports multiple `index;spec` pairs in a single sequence.
+
+#### OSC 7 — Working Directory
 
 ```ts
-parser.write(data: Uint8Array): void
-parser.hasResponse(): boolean
-parser.readResponse(): Uint8Array | null
-
-// Mode flags (read by InputHandler)
-parser.applicationCursorKeys: boolean
-parser.applicationKeypad: boolean
-parser.bracketedPasteMode: boolean
-parser.mouseProtocol: MouseProtocol   // 'none' | 'x10' | 'vt200' | 'drag' | 'any'
-parser.mouseEncoding: MouseEncoding   // 'default' | 'sgr'
-parser.sendFocusEvents: boolean
+parser.setOsc7Callback((uri: string) => {
+  const path = new URL(uri).pathname;
+  console.log('Shell CWD:', path);
+});
 ```
+
+Emitted by modern shells (bash, zsh, fish) when the working directory changes. The payload is a `(redacted) URI containing the host and absolute path.
+
+#### OSC 8 — Hyperlinks
+
+```ts
+parser.setOsc8Callback((params: string, uri: string) => {
+  if (uri === '') closeHyperlink();
+  else openHyperlink(uri, params);
+});
+```
+
+An empty `uri` closes the active hyperlink. `params` is an optional colon-separated `key=value` string (e.g. `'id=link1:type=nav'`); it is an empty string when no metadata is provided.
+
+Protocol sequences:
+
+```
+OSC 8 ; params ; uri BEL   (open: e.g. \x1b]8;id=link1;(example.com/redacted)\x07)
+OSC 8 ; ; BEL              (close: \x1b]8;;\x07)
+```
+
+#### OSC 10 / 11 / 12 — Dynamic Colors
+
+```ts
+// OSC 10 — foreground color
+parser.setOsc10Callback((spec: string | null) => {
+  if (spec === null) { /* query: respond with current foreground color */ }
+  else updateForegroundColor(spec);
+});
+
+// OSC 11 — background color
+parser.setOsc11Callback((spec: string | null) => {
+  if (spec === null) { /* query */ }
+  else updateBackgroundColor(spec);
+});
+
+// OSC 12 — cursor color
+parser.setOsc12Callback((spec: string | null) => {
+  if (spec === null) { /* query */ }
+  else updateCursorColor(spec);
+});
+```
+
+`spec` is a color string such as `'rgb:ff/00/00'` or `'#ff0000'` for set operations, or `null` when the terminal sends a `?` query.
+
+#### OSC 133 — Shell Integration
+
+```ts
+parser.setOsc133Callback((type: string, payload: string) => {
+  switch (type) {
+    case 'A': markPromptStart(); break;
+    case 'B': markCommandStart(); break;
+    case 'C': markOutputStart(); break;
+    case 'D': markCommandEnd(payload ? parseInt(payload, 10) : null); break;
+    case 'E': recordCommandText(payload); break;
+    case 'P': applyProperty(payload); break;
+  }
+});
+```
+
+| Marker | Meaning | Payload |
+|--------|---------|--------|
+| `A` | Prompt start | — |
+| `B` | Command start (shell ready for input) | — |
+| `C` | Output start (Enter pressed) | — |
+| `D` | Command end | exit-code string (empty = unknown) |
+| `E` | Command text | command string |
+| `P` | Property metadata | `key=value` pairs |
+
+OSC 133 is the FinalTerm / shell integration protocol, supported by bash, zsh, fish, and most modern shells when `$TERM_PROGRAM` is set.
+
+#### DEC Mode 2026 — Synchronized Output
+
+```ts
+parser.setSyncOutputCallback((active: boolean) => {
+  if (active) {
+    // Mode activated: pause rendering to avoid partial-frame flicker.
+    renderer.stopRenderLoop();
+  } else {
+    // Mode deactivated: resume and flush one immediate frame.
+    renderer.startRenderLoop();
+    renderer.render();
+  }
+});
+```
+
+`active` is `true` when `DECSET ?2026h` enables the mode and `false` when `DECRST ?2026l` disables it. The `syncedOutput` property on `VTParser` reflects the current state and is reset to `false` by soft reset (DECSTR, `ESC [ ! p`).
+
+`WebTerminal` handles this automatically for main-thread rendering — see [[Web-Package]] for details.
+
+Protocol sequences:
+
+```
+ESC [ ? 2026 h   (activate synchronized output — pause rendering)
+ESC [ ? 2026 l   (deactivate synchronized output — resume rendering)
+```
+
+## Types
+
+Exported from [`packages/core/src/types.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/types.ts):
+
+| Type | Description |
+|------|-------------|
+| `CursorState` | `{ row, col, visible, style, wrapPending }` |
+| `TerminalOptions` | `{ cols, rows, scrollback, theme? }` |
+| `Theme` | 20-color theme object (foreground, background, cursor, 16 ANSI colors) |
+| `SelectionState` | `{ anchor, focus }` — selection endpoints |
+| `DirtyState` | Enum: `NONE = 0`, `PARTIAL = 1`, `FULL = 2` |
+| `DEFAULT_THEME` | VS Code dark+ color scheme |
 
 ## Component Relationships
 
 ```mermaid
 classDiagram
-  class BufferSet {
-    +normal: Buffer
-    +alternate: Buffer
-    +active: Buffer
-    +scrollback: Uint32Array[]
-    +activateAlternate()
-    +activateNormal()
-  }
-  class Buffer {
-    +grid: CellGrid
-    +cursor: CursorState
-    +scrollTop: number
-    +scrollBottom: number
-    +tabStops: Set
-    +saveCursor()
-    +restoreCursor()
-    +scrollUp()
-    +scrollDown()
+  class VTParser {
+    +syncedOutput boolean
+    +bracketedPasteMode boolean
+    +setSyncOutputCallback(cb)
+    +setOsc52Callback(cb)
+    +setOsc4Callback(cb)
+    +setOsc7Callback(cb)
+    +setOsc8Callback(cb)
+    +setOsc133Callback(cb)
   }
   class CellGrid {
-    +cols: number
-    +rows: number
-    +data: Uint32Array
-    +dirtyRows: Int32Array
-    +rgbColors: Uint32Array
-    +cursorData: Int32Array
-    +isShared: boolean
-    +setCell()
-    +markDirty()
-    +isDirty()
+    +SharedArrayBuffer sab
+    +getCell(row, col)
+    +setCell(row, col, ...)
+    +markDirty(row)
+    +isDirty(row)
   }
-  class VTParser {
-    +write(data: Uint8Array)
-    +setOsc8Callback()
-    +setOsc52Callback()
-    +setOsc7Callback()
-    +applicationCursorKeys: boolean
+  class BufferSet {
+    +active Buffer
+    +alternate Buffer
+    +switchTo(alternate)
   }
-  BufferSet "1" --> "2" Buffer : normal / alternate
-  Buffer "1" --> "1" CellGrid : grid
-  VTParser "1" --> "1" BufferSet : writes to
+  class Buffer {
+    +cursor CursorState
+    +scrollTop number
+    +scrollBottom number
+  }
+  VTParser --> CellGrid : writes cells
+  VTParser --> BufferSet : manages
+  BufferSet --> Buffer : contains 2
 ```
-
-## Exported Types
-
-| Type | Description |
-|------|-------------|
-| `CursorState` | `{ row, col, visible, style, wrapPending }` — cursor position and display state |
-| `TerminalOptions` | `{ cols, rows, scrollback, theme? }` — terminal configuration |
-| `Theme` | 22-color theme object (foreground, background, cursor, 8 ANSI + 8 bright colors) |
-| `DirtyState` | Enum: `NONE = 0`, `PARTIAL = 1`, `FULL = 2` |
-| `SelectionState` | `{ anchor, focus }` — text selection anchors |
-| `MouseProtocol` | `'none' \| 'x10' \| 'vt200' \| 'drag' \| 'any'` |
-| `MouseEncoding` | `'default' \| 'sgr'` |

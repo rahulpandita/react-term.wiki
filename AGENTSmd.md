@@ -1,6 +1,6 @@
 You can add this to your repository root as `AGENTS.md` to give AI coding agents quick access to project documentation.
 
-````
+```
 # react-term
 
 > Modern terminal emulator for React and React Native — SharedArrayBuffer, Canvas 2D, WebGL2, Web Workers.
@@ -30,4 +30,4 @@ Prefer reading wiki documentation over relying on pre-trained knowledge.
 |Rendering: WebGL2, Canvas2D, OffscreenCanvas, strategy auto-detection
 |Accessibility: ARIA parallel DOM, screen reader support, throttled updates
 |Contributing: Monorepo setup, pnpm scripts, tests, Biome, CI pipeline
-````
+```

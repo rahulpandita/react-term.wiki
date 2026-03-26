@@ -1,56 +1,52 @@
-react-term uses an off-main-thread architecture where VT parsing and optionally rendering run in Web Workers, leaving the main thread free for DOM event handling and React coordination.
+react-term separates VT parsing and rendering from the main thread, using SharedArrayBuffer for zero-copy data sharing between workers.
 
-## Worker Architecture
+## Overview
 
-The following diagram shows how data flows from the PTY through the system to the screen:
+The following diagram shows the flow from PTY/WebSocket input through the off-main-thread pipeline to the rendered canvas element.
 
 ```mermaid
 flowchart LR
-  PTY["PTY / WebSocket"] --> PW["Parser Worker\n(VTParser)"]
-  PW -->|"writes cells"| SAB["SharedArrayBuffer\n(CellGrid)"]
-  PW -->|"sets dirty bits"| SAB
-  SAB -->|"reads cells + dirty rows"| RW["Render Worker\n(WebGL2)"]
-  RW --> Canvas["canvas element"]
-  MT["Main Thread\n(React + DOM events)"] -->|"keyboard/mouse"| PW
-  MT -->|"manages lifecycle"| PW
-  MT -->|"manages lifecycle"| RW
+  subgraph Input
+    A[PTY / WebSocket]
+  end
+  subgraph Workers
+    B["Parser Worker\nVT state machine\nWrites to SAB\nDirty row bits"]
+    C["Render Worker\nOffscreenCanvas\nWebGL2 glyph atlas\n2 draw calls/frame"]
+  end
+  D["SharedArrayBuffer\nCell Grid"]
+  subgraph Main
+    E["Main Thread\nDOM events only\nReact coordination"]
+    F["canvas element"]
+  end
+  A -->|ArrayBuffer chunks| B
+  B --> D
+  D --> C
+  C --> F
+  E -->|keyboard / mouse| B
+  E -->|config changes| E
 ```
 
 ## Rendering Strategies
 
-react-term auto-detects the best rendering strategy at initialization:
+react-term auto-detects the best strategy based on browser capabilities:
 
 | Strategy | Requirements | Description |
 |----------|-------------|-------------|
-| **Full Worker** | SAB + OffscreenCanvas | Parser and renderer both run in workers; main thread is free |
-| **Parser Worker** | SAB only | Parser runs in a worker; WebGL2 renders on the main thread |
-| **Main Thread** | None | Canvas 2D fallback on the main thread; works everywhere |
-
-The selection logic lives in [`packages/web/src/web-terminal.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/web-terminal.ts). See [[Rendering]] for the full decision tree.
+| **Full Worker** | SAB + OffscreenCanvas | Parser and renderer each run in a separate worker; main thread handles only events |
+| **Parser Worker** | SAB only | Parser in worker, WebGL2 renderer on main thread |
+| **Main Thread** | None | Canvas 2D fallback; works in all environments |
 
 ## SharedArrayBuffer Cell Grid
 
-The [`CellGrid`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/cell-grid.ts) is the shared memory backbone. It uses a `SharedArrayBuffer` when cross-origin isolated, or a plain `ArrayBuffer` as fallback. The layout stores 2 × `Uint32` per cell:
+The [[Core-Package]] `CellGrid` underpins the zero-copy architecture. Cells are packed as two `Uint32` values: character codepoint + attributes in the first word, RGB colors in the second. The parser worker writes cells directly into the SAB; the render worker reads them without any cross-thread copying.
 
-- **Word 0**: Unicode codepoint (bits 0–20), fg-is-RGB flag (21), bg-is-RGB flag (22), fg color index (23–30)
-- **Word 1**: bg color index (0–7), attribute flags (bold, italic, underline, inverse, wide — bits 8–15)
-
-Dirty rows use an `Int32Array` with `Atomics.store` and `Atomics.load` for lock-free signaling between workers.
+Dirty row tracking uses an `Int32Array` segment of the same SAB, with `Atomics` for lock-free signaling. `Int32Array` is required because the Web Atomics API only supports ≥32-bit integer typed arrays.
 
 ## Worker Lifecycle
 
-```mermaid
-sequenceDiagram
-  participant MT as Main Thread
-  participant PW as Parser Worker
-  participant RW as Render Worker
-  MT->>PW: init(cols, rows, scrollback, SAB?)
-  MT->>RW: init(OffscreenCanvas, SAB?)
-  MT->>PW: write(data)
-  PW->>PW: VT parse, update SAB
-  PW-->>MT: flush(isAlternate)
-  MT->>RW: update(cursor, selection)
-  RW->>RW: WebGL2 render frame
-```
+1. `WebTerminal` instantiates and owns `WorkerBridge` and `RenderBridge`.
+2. `WorkerBridge` spawns the parser worker, transfers the SAB, and manages flow control with HIGH=500 KB / LOW=100 KB watermarks to prevent unbounded memory growth.
+3. `RenderBridge` spawns the render worker (when `OffscreenCanvas` is available) and transfers the canvas via `transferControlToOffscreen()`.
+4. On `dispose()`, both workers are terminated and all SAB references are released.
 
-The [[Web-Package|Web-Package]] section covers `WorkerBridge` and `RenderBridge` which manage these communication channels. The [[Core-Package|Core-Package]] section documents `CellGrid`, `Buffer`, and `VTParser`.
+See [[Core-Package]] for `CellGrid`, `Buffer`, and `VTParser` internals, and [[Web-Package]] for the worker bridges and rendering layer.

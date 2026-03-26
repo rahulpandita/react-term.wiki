@@ -1,6 +1,6 @@
-react-term uses pnpm workspaces. All packages live under `packages/` and share a root `vitest` configuration and Biome linter.
+## Development Setup
 
-## Setup
+react-term uses [pnpm]((pnpm.io/redacted)) workspaces.
 
 ```bash
 git clone https://github.com/rahulpandita/react-term.git
@@ -10,57 +10,45 @@ pnpm install
 
 ## Package Structure
 
-| Directory | Package | Contents |
-|-----------|---------|----------|
-| [`packages/core`](https://github.com/rahulpandita/react-term/tree/main/packages/core) | `@react-term/core` | CellGrid, VTParser, Buffer, types |
-| [`packages/web`](https://github.com/rahulpandita/react-term/tree/main/packages/web) | `@react-term/web` | WebTerminal, renderers, workers, addons |
-| [`packages/react`](https://github.com/rahulpandita/react-term/tree/main/packages/react) | `@react-term/react` | Terminal, TerminalPane React components |
-| [`packages/native`](https://github.com/rahulpandita/react-term/tree/main/packages/native) | `@react-term/native` | NativeTerminal, SkiaRenderer, input handlers |
+| Package | Path | Description |
+|---------|------|-------------|
+| `@react-term/core` | `packages/core/` | Cell grid, VT parser, buffer management |
+| `@react-term/web` | `packages/web/` | Renderers, workers, addons, input handling |
+| `@react-term/react` | `packages/react/` | React components |
+| `@react-term/native` | `packages/native/` | React Native components |
+| `@react-term/bench` | `packages/bench/` | Parser microbenchmarks |
+| `@react-term/e2e-bench` | `packages/e2e-bench/` | End-to-end Playwright benchmarks |
+| demo | `packages/demo/` | Local development demo app |
 
-## Scripts
-
-Run from the repository root:
+## Common Commands
 
 ```bash
-pnpm test          # Run all tests with vitest
-pnpm lint          # Lint all packages with Biome
+pnpm test          # Run all tests (vitest)
+pnpm lint          # Lint all packages (Biome)
 pnpm lint:fix      # Lint and auto-fix
 pnpm typecheck     # TypeScript type checking
-pnpm dev           # Start demo (local echo, no PTY server)
+pnpm dev           # Start demo (local echo)
 pnpm start         # Start demo with PTY server
 ```
 
 ## Tests
 
-Tests use [vitest]((vitest.dev/redacted) with the configuration in [`vitest.config.ts`](https://github.com/rahulpandita/react-term/blob/main/vitest.config.ts).
-
-The test pattern is `packages/*/src/**/*.test.ts`. Tests live in `packages/(pkg)/src/__tests__/` alongside source files.
+Tests use [vitest]((vitest.dev/redacted)) and are colocated with source files:
 
 ```
-packages/core/src/__tests__/
-  parser.test.ts           # VTParser state machine, SGR, OSC callbacks
-  cell-grid.test.ts        # CellGrid operations
-
-packages/web/src/__tests__/
-  renderer.test.ts
-  webgl-renderer.test.ts
-  worker-bridge.test.ts
-  render-bridge.test.ts
-  accessibility.test.ts
-  search-addon.test.ts
-  fit-addon.test.ts
-  web-links-addon.test.ts
-  integration.test.ts
-
-packages/react/src/__tests__/
-  Terminal.test.tsx
-  TerminalPane.test.tsx
-
-packages/native/src/__tests__/
-  skia-renderer.test.ts
-  gesture-handler.test.ts
-  keyboard-handler.test.ts
+packages/
+  core/src/
+    parser/
+      index.ts          ← source
+      index.test.ts     ← tests
+    cell-grid.ts
+    cell-grid.test.ts
+  web/src/
+    renderer.ts
+    renderer.test.ts
 ```
+
+The root [`vitest.config.ts`](https://github.com/rahulpandita/react-term/blob/main/vitest.config.ts) includes all `packages/*/src/**/*.test.ts` files and sets up path aliases for `@react-term/core` and `@react-term/web`.
 
 Run a single package's tests:
 
@@ -70,37 +58,46 @@ pnpm --filter `@react-term/core` test
 
 ## Code Style
 
-Linting and formatting use [Biome]((biomejs.dev/redacted) (`biome.json` in the repository root).
+react-term uses [Biome]((biomejs.dev/redacted)) for formatting and linting. Configuration is in [`biome.json`](https://github.com/rahulpandita/react-term/blob/main/biome.json).
 
-```bash
-pnpm lint        # Check
-pnpm lint:fix    # Fix automatically
-```
-
-Install the pre-commit hook once:
+A pre-commit hook runs `lint-staged` before every commit. Install it once:
 
 ```bash
 git config core.hooksPath .githooks
 ```
 
-TypeScript strict mode is enabled via `tsconfig.base.json`.
-
 ## CI Pipeline
 
 The CI workflow (`.github/workflows/ci.yml`) runs on every pull request and push to `main`:
 
-1. Install dependencies with `pnpm install`
-2. Type check with `pnpm typecheck`
-3. Lint with `pnpm lint`
-4. Run the full test suite with `pnpm test`
+1. Install dependencies
+2. TypeScript type check (`pnpm typecheck`)
+3. Lint with Biome (`pnpm lint`)
+4. Run the full test suite (`pnpm test`)
 
-A benchmark CI workflow (`.github/workflows/benchmark.yml`) runs parser and end-to-end benchmarks and posts a throughput summary table to the Actions run page.
+## Benchmarks
+
+**`@react-term/bench`** — parser microbenchmarks via `vitest bench`. Includes vtebench-compatible scenarios (dense cells, light cells, Unicode, cursor motion, scrolling):
+
+```bash
+pnpm --filter `@react-term/bench` bench
+```
+
+**`@react-term/e2e-bench`** — end-to-end Playwright benchmarks comparing react-term against xterm.js. Results are written as JSON to `packages/e2e-bench/results/`:
+
+```bash
+pnpm --filter `@react-term/e2e-bench` bench
+```
+
+A benchmark CI workflow runs both suites in parallel and posts a throughput summary to the GitHub Actions run page.
 
 ## Agentic Workflows
 
+This repository uses several automated workflows:
+
 | Workflow | Trigger | Purpose |
-|----------|---------|----------|
-| Daily Documentation Updater | Daily / PR merge | Opens draft PRs to keep docs current |
-| Agentic Wiki Writer | PR merge / manual | Generates GitHub wiki from `PAGES.md` |
-| Daily Test Improver | Daily / `/test-assist` comment | Adds unit tests for untested code paths |
-| Daily Feature Improver | Daily / `/feature-assist` comment | Incrementally adds terminal protocol features |
+|----------|---------|--------|
+| Daily Documentation Updater | Daily / PR merge | Scans merged PRs and opens draft PRs to keep README up to date |
+| Agentic Wiki Writer | PR merge / manual | Generates GitHub wiki pages from source using `.github/agentic-wiki/PAGES.md` |
+| Daily Test Improver | Daily / `/test-assist` comment | Improves test coverage; opens draft PRs with new unit tests |
+| Daily Feature Improver | Daily / `/feature-assist` comment | Implements terminal protocol features (OSC sequences, Kitty keyboard, etc.) |

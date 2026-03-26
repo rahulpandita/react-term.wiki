@@ -1,102 +1,77 @@
-The [`@react-term/react`](https://github.com/rahulpandita/react-term/tree/main/packages/react) package provides React components for embedding terminals in web applications. It wraps `@react-term/web`'s `WebTerminal` in idiomatic React and adds a multi-pane split layout component.
+`@react-term/react` provides React components that wrap `WebTerminal` from `@react-term/web`.
+
+Source: [`packages/react/src/`](https://github.com/rahulpandita/react-term/tree/main/packages/react/src)
 
 ## Terminal
 
-[`Terminal`](https://github.com/rahulpandita/react-term/blob/main/packages/react/src/Terminal.tsx) is the primary React component. It creates and manages a `WebTerminal` instance and exposes an imperative `ref` handle.
-
-### Props
-
-| Prop | Type | Default | Description |
-|------|------|---------|-------------|
-| `cols` | `number` | `80` | Initial column count |
-| `rows` | `number` | `24` | Initial row count |
-| `fontSize` | `number` | `16` | Font size in pixels |
-| `fontFamily` | `string` | `'Courier New', monospace` | CSS font family |
-| `theme` | `Partial(Theme)` | Default VS Code-like theme | Color theme |
-| `scrollback` | `number` | `1000` | Scrollback line limit |
-| `onData` | `(data: Uint8Array) => void` | — | Called when the user types; forward to PTY |
-| `onResize` | `(size: {cols, rows}) => void` | — | Called on terminal resize |
-| `onTitleChange` | `(title: string) => void` | — | Called on OSC 0/1/2 title change |
-| `autoFit` | `boolean` | `false` | Automatically fit to container on mount and resize |
-| `className` | `string` | — | CSS class for the container `(div)` |
-| `style` | `React.CSSProperties` | — | Inline styles for the container `(div)` |
-| `renderMode` | `'auto' \| 'offscreen' \| 'main'` | `'auto'` | Render worker strategy |
-| `renderer` | `'auto' \| 'webgl' \| 'canvas2d'` | `'auto'` | Renderer backend |
-| `useWorker` | `boolean` | `true` (when SAB available) | Enable parser Web Worker |
-
-### TerminalHandle
-
-The `ref` exposes a `TerminalHandle` with imperative methods:
-
-```ts
-export interface TerminalHandle {
-  write(data: string | Uint8Array): void;
-  resize(cols: number, rows: number): void;
-  focus(): void;
-  blur(): void;
-  fit(): void;
-}
-```
-
-### Basic Example
+[`Terminal`](https://github.com/rahulpandita/react-term/blob/main/packages/react/src/Terminal.tsx) is the primary component for embedding a terminal in a React application.
 
 ```tsx
-import { useRef, useEffect } from 'react';
-import { Terminal } from '`@react-term/react`';
-import type { TerminalHandle } from '`@react-term/react`';
+import { Terminal, type TerminalHandle } from '`@react-term/react`';
 
 function App() {
-  const ref = useRef(TerminalHandle)(null);
+  const termRef = useRef(TerminalHandle)(null);
 
   useEffect(() => {
-    ref.current?.write('\x1b[1;32mWelcome!\x1b[0m\r\n');
+    // Write data when ready
+    termRef.current?.write(new TextEncoder().encode('Hello!\r\n'));
   }, []);
 
   return (
     (Terminal
-      ref={ref}
+      ref={termRef}
+      cols={80}
+      rows={24}
+      fontSize={14}
+      fontFamily="monospace"
       autoFit
-      onData={(data) =) ws.send(data)}
-      onResize={({ cols, rows }) => ws.send({ resize: { cols, rows } })}
+      onData={(data) =) websocket.send(data)}
+      onResize={({ cols, rows }) => websocket.resize(cols, rows)}
     />
   );
 }
 ```
 
-> **Note:** `onData`, `onResize`, and `onTitleChange` are stored in refs internally so that changing them does not cause the terminal to be torn down and recreated.
+### Props
+
+| Prop | Type | Default | Description |
+|------|------|---------|-------------|
+| `cols` | `number` | `80` | Terminal columns |
+| `rows` | `number` | `24` | Terminal rows |
+| `fontSize` | `number` | `14` | Font size in pixels |
+| `fontFamily` | `string` | `'monospace'` | Font family |
+| `theme` | `Partial(Theme)` | VS Code dark+ | Color theme |
+| `scrollback` | `number` | `1000` | Scrollback lines |
+| `autoFit` | `boolean` | `false` | Auto-resize cols/rows to container |
+| `renderMode` | `'auto' \| 'offscreen' \| 'main'` | `'auto'` | Render thread strategy |
+| `renderer` | `'webgl2' \| 'canvas2d'` | `'webgl2'` | Renderer hint |
+| `useWorker` | `boolean` | `true` | Enable parser Web Worker |
+| `className` | `string` | — | CSS class for the container |
+| `style` | `React.CSSProperties` | — | Inline styles for the container |
+| `onData` | `(data: Uint8Array) => void` | — | PTY input callback |
+| `onResize` | `({ cols, rows }) => void` | — | Resize callback |
+| `onTitleChange` | `(title: string) => void` | — | OSC 0/1/2 title callback |
+
+### TerminalHandle
+
+The imperative ref exposes:
+
+| Method | Description |
+|--------|-------------|
+| `write(data)` | Write bytes to the terminal |
+| `resize(cols, rows)` | Programmatically resize |
+| `focus()` | Focus the terminal input |
+| `blur()` | Blur the terminal input |
+| `fit()` | Trigger a fit (resize to container) |
+
+> **Note:** `Terminal` never re-renders on incoming terminal data. It re-renders only when configuration props change, keeping React overhead minimal.
 
 ## TerminalPane
 
-[`TerminalPane`](https://github.com/rahulpandita/react-term/blob/main/packages/react/src/TerminalPane.tsx) renders multiple `Terminal` instances in a flexible split-pane layout. All panes share the same WebGL context to stay within Chrome's 16-context limit.
-
-### PaneLayout
-
-The layout is described as a recursive tree of `PaneLayout` nodes:
-
-```ts
-type PaneLayout =
-  | { type: 'single'; id: string }
-  | { type: 'horizontal'; children: PaneLayout[]; sizes?: number[] }
-  | { type: 'vertical'; children: PaneLayout[]; sizes?: number[] };
-```
-
-`sizes` is an array of fractional widths (horizontal) or heights (vertical) that must sum to 1.0. Defaults to equal splits.
-
-### TerminalPaneHandle
-
-```ts
-export interface TerminalPaneHandle {
-  getTerminal(paneId: string): TerminalHandle | null;
-  getPaneIds(): string[];
-}
-```
-
-### Two-Pane Example
+[`TerminalPane`](https://github.com/rahulpandita/react-term/blob/main/packages/react/src/TerminalPane.tsx) manages multiple terminal instances in a split-pane layout. All panes share a single WebGL context to stay within Chrome's 16-context limit.
 
 ```tsx
-import { useRef } from 'react';
-import { TerminalPane } from '`@react-term/react`';
-import type { TerminalPaneHandle, PaneLayout } from '`@react-term/react`';
+import { TerminalPane, type PaneLayout } from '`@react-term/react`';
 
 const layout: PaneLayout = {
   type: 'horizontal',
@@ -113,29 +88,51 @@ const layout: PaneLayout = {
   sizes: [0.5, 0.5],
 };
 
-function MultiPane() {
-  const paneRef = useRef(TerminalPaneHandle)(null);
-
-  return (
-    (TerminalPane
-      ref={paneRef}
-      layout={layout}
-      onData={(paneId, data) =) connections[paneId].send(data)}
-    />
-  );
-}
+(TerminalPane
+  layout={layout}
+  onData={(paneId, data) =) connections[paneId].send(data)}
+/>
 ```
+
+### TerminalPane Props
+
+| Prop | Type | Description |
+|------|------|-------------|
+| `layout` | `PaneLayout` | Recursive split-pane layout tree |
+| `onData` | `(paneId: string, data: Uint8Array) => void` | PTY input callback per pane |
+| `theme` | `Partial(Theme)` | Color theme applied to all panes |
+| `fontSize` | `number` | Font size in pixels |
+| `fontFamily` | `string` | Font family |
+| `className` | `string` | CSS class for the root container |
+| `style` | `React.CSSProperties` | Inline styles for the root container |
+
+### TerminalPaneHandle
+
+| Method | Description |
+|--------|-------------|
+| `getTerminal(paneId)` | Returns the `TerminalHandle` for a specific pane |
+| `getPaneIds()` | Returns all leaf pane IDs |
+
+### PaneLayout
+
+`PaneLayout` is a recursive tree type:
+
+```ts
+type PaneLayout =
+  | { type: 'single'; id: string }
+  | { type: 'horizontal'; children: PaneLayout[]; sizes?: number[] }
+  | { type: 'vertical'; children: PaneLayout[]; sizes?: number[] };
+```
+
+`sizes` is an array of fractional weights (must sum to 1.0); defaults to equal distribution.
 
 ### collectPaneIds
 
-`collectPaneIds` is a public utility exported from `@react-term/react` that performs a depth-first traversal of a `PaneLayout` tree and returns all leaf pane IDs in order.
+`collectPaneIds` is a public helper exported from `@react-term/react`. It performs a depth-first traversal of a `PaneLayout` tree and returns all leaf pane IDs in order.
 
 ```ts
 import { collectPaneIds } from '`@react-term/react`';
-import type { PaneLayout } from '`@react-term/react`';
 
 const ids = collectPaneIds(layout);
 // => ['left', 'top-right', 'bottom-right']
 ```
-
-Use it to initialize connections, manage state, or register resize handlers before mounting `TerminalPane`.
