@@ -1,145 +1,93 @@
-`@react-term/web` provides the full browser-side rendering stack: the `WebTerminal` orchestrator, parser and render workers, WebGL2 and Canvas 2D renderers, input handling, accessibility, and the addon system.
+The `@react-term/web` package provides the browser rendering stack: `WebTerminal` as the main entry point, Web Worker bridges for off-main-thread parsing and rendering, two renderer backends, an input handler, accessibility support, and the addon system. Source: [`packages/web/src/`](https://github.com/rahulpandita/react-term/tree/main/packages/web/src).
 
-Source: [`packages/web/src/`](https://github.com/rahulpandita/react-term/tree/main/packages/web/src)
+## Component Overview
+
+```mermaid
+flowchart LR
+  WT["WebTerminal"] --> WB["WorkerBridge\n(parser worker)"] & RB["RenderBridge\n(render worker)"] & IH["InputHandler"] & AM["AccessibilityManager"]
+  WT -->|fallback| CR["Canvas2DRenderer"]
+  WT -->|main-thread WebGL| WR["WebGLRenderer"]
+  WB -->|SAB| SAB[("SharedArrayBuffer")]
+  RB -->|SAB| SAB
+  RB --> OC["OffscreenCanvas"]
+```
 
 ## WebTerminal
 
-[`WebTerminal`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/web-terminal.ts) is the main entry point for the web layer. It coordinates the parser worker (via `WorkerBridge`), the render worker (via `RenderBridge`), input handling, accessibility, and the addon system.
+[`WebTerminal`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/web-terminal.ts) is the top-level class for the web package. It orchestrates all sub-systems and is the object wrapped by `@react-term/react`'s `Terminal` component.
 
 ```ts
 import { WebTerminal } from '`@react-term/web`';
 
-const terminal = new WebTerminal(containerElement, {
+const terminal = new WebTerminal(container, {
   cols: 80,
   rows: 24,
   fontSize: 14,
-  fontFamily: 'monospace',
-  onData: (data) => websocket.send(data),
-  onResize: ({ cols, rows }) => websocket.resize(cols, rows),
+  fontFamily: "'Menlo', monospace",
+  theme: { background: '#1e1e1e', foreground: '#d4d4d4' },
+  scrollback: 1000,
+  renderer: 'auto',   // 'auto' | 'webgl' | 'canvas2d'
+  renderMode: 'auto', // 'auto' | 'offscreen' | 'main'
+  useWorker: true,    // false forces main-thread parsing
+  onData: (data) => socket.send(data),
+  onResize: ({ cols, rows }) => pty.resize(cols, rows),
+  onTitleChange: (title) => (document.title = title),
 });
+
+terminal.write(data);      // Uint8Array or string
+terminal.resize(120, 40);
+terminal.setTheme(theme);
+terminal.setFont(16, 'monospace');
+terminal.loadAddon(addon);
+terminal.dispose();
 ```
-
-### Options
-
-| Option | Type | Default | Description |
-|--------|------|---------|-------------|
-| `cols` | `number` | `80` | Terminal columns |
-| `rows` | `number` | `24` | Terminal rows |
-| `fontSize` | `number` | `14` | Font size in pixels |
-| `fontFamily` | `string` | `'monospace'` | Font family |
-| `theme` | `Theme` | VS Code dark+ | Color theme |
-| `scrollback` | `number` | `1000` | Scrollback lines |
-| `useWorker` | `boolean` | `true` | Enable parser Web Worker |
-| `renderer` | `'webgl2' \| 'canvas2d'` | `'webgl2'` | Renderer hint |
-| `renderMode` | `'auto' \| 'offscreen' \| 'main'` | `'auto'` | Render thread strategy |
-| `onData` | `(data: Uint8Array) => void` | — | PTY input callback |
-| `onResize` | `({ cols, rows }) => void` | — | Resize callback |
-| `onTitleChange` | `(title: string) => void` | — | OSC 0/1/2 title callback |
-
-### Methods
-
-| Method | Description |
-|--------|-------------|
-| `write(data)` | Write bytes to the terminal |
-| `resize(cols, rows)` | Resize the terminal |
-| `focus()` / `blur()` | Manage focus |
-| `loadAddon(addon)` | Load an `ITerminalAddon` |
-| `setHighlights(ranges)` | Set renderer highlight ranges (used by SearchAddon) |
-| `dispose()` | Tear down workers, listeners, and canvas |
-
-### Synchronized Output (DEC Mode 2026)
-
-`WebTerminal` handles DEC mode 2026 automatically for main-thread Canvas 2D rendering. When the parser reports mode activation, `WebTerminal` calls `stopRenderLoop()` to pause the render loop; on deactivation it calls `startRenderLoop()` and flushes one immediate frame. This produces flicker-free rendering of batched terminal output.
-
-The offscreen render worker manages its own render loop independently and is not affected by this gating. See [[Core-Package#DEC-Mode-2026--Synchronized-Output]] for the `setSyncOutputCallback` API.
 
 ## WorkerBridge
 
-[`WorkerBridge`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/worker-bridge.ts) manages the parser worker lifecycle:
+[`WorkerBridge`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/worker-bridge.ts) manages the parser Web Worker lifecycle and provides flow control:
 
-- Spawns the parser Web Worker and transfers the `SharedArrayBuffer`
-- Falls back to `Transferable` chunks when SAB is unavailable
-- Implements flow control with HIGH=500 KB / LOW=100 KB watermarks to prevent unbounded memory growth
-- Forwards `onData`, `onResize`, `onTitleChange`, and mode-change callbacks from the worker to the main thread
+- **Initialization** — sends `init` message with `cols`, `rows`, `scrollback`, and optionally the `SharedArrayBuffer`
+- **SAB path** — worker writes directly into the shared buffer; flush messages carry only cursor deltas
+- **Transferable path** — worker transfers a full `ArrayBuffer` snapshot on each flush (SAB unavailable)
+- **Flow control** — pauses forwarding new chunks when pending bytes > 500 KB HIGH watermark; resumes at < 100 KB LOW watermark; queued chunks are flushed in order
 
 ## RenderBridge
 
-[`RenderBridge`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/render-bridge.ts) manages the render worker when `OffscreenCanvas` is available:
+[`RenderBridge`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/render-bridge.ts) manages the render Web Worker:
 
-- Transfers the canvas via `transferControlToOffscreen()`
-- Sends font, theme, and size configuration to the render worker
-- Forwards dirty-row notifications from the SAB dirty flags
-- Falls back gracefully when `OffscreenCanvas` is not supported
+- Transfers `OffscreenCanvas` control to the worker on start
+- Relays cursor state, selection ranges, theme changes, font changes, and resize events via `postMessage`
+- Feature detection via `canUseOffscreenCanvas()` — checks for `transferControlToOffscreen` support
 
-## Renderers
+## Canvas2DRenderer
 
-### Canvas2DRenderer
+[`Canvas2DRenderer`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/renderer.ts) is the universal fallback renderer. It implements the `IRenderer` interface using the 2D Canvas API:
 
-[`Canvas2DRenderer`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/renderer.ts) is the universal fallback. It uses the 2D Canvas API and works in all environments.
+- Measures cell dimensions from font metrics
+- Renders backgrounds and glyphs in a single pass per dirty row
+- Supports selection highlighting, search highlights, and cursor rendering
+- Builds a full 256-color palette (0–15 from theme, 16–231 6×6×6 cube, 232–255 grayscale ramp)
 
-### WebGLRenderer
+## WebGLRenderer
 
-[`WebGLRenderer`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/webgl-renderer.ts) uses WebGL2 for GPU-accelerated rendering:
+[`WebGLRenderer`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/webgl-renderer.ts) is the high-performance backend, inspired by Alacritty and Warp:
 
-- **Alpha-only glyph atlas** — glyphs are rendered as alpha-only textures; color is applied at render time via shader multiplication, avoiding per-color glyph duplication (same pattern as Warp/Zed)
-- **Instanced rendering** — all cells drawn in 2 draw calls per frame (background quads + foreground glyphs)
-- **SharedWebGLContext** — one `WebGLRenderingContext` shared across all panes via `gl.scissor()` + `gl.viewport()`, bypassing Chrome's 16-context limit
+- **2 draw calls per frame** — one instanced pass for cell backgrounds, one for foreground glyphs
+- **Alpha-only glyph atlas** — each glyph is stored as a grayscale alpha texture; color is applied at render time via shader multiplication, eliminating per-color glyph duplication
+- **Instanced rendering** — `drawElementsInstanced` renders all visible cells in a single GPU command per pass
+- **`SharedWebGLContext`** — a single `WebGL2RenderingContext` shared across multiple `WebGLRenderer` instances, using `gl.scissor()` and `gl.viewport()` per pane to bypass Chrome's 16-context limit
 
 ## InputHandler
 
-[`InputHandler`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/input-handler.ts) converts browser input events to VT sequences:
-
-- Keyboard input — translates `KeyboardEvent` to PTY sequences
-- Mouse input — handles mouse protocols (X10, normal, button, any)
-- Touch input — gesture-based scroll and selection
-- Clipboard — `sendPastedText()` handles bracketed paste mode
-
-### Bracketed Paste Security
-
-When bracketed paste mode (DEC mode 2004) is enabled, `sendPastedText()` strips any `ESC[200~` or `ESC[201~` sequences embedded in the pasted content before wrapping the text in bracket-paste markers. This prevents terminal injection attacks where a crafted clipboard payload could prematurely terminate the paste region or inject arbitrary sequences.
-
-```ts
-// Automatic — no user API change required
-terminal.sendPastedText(text);
-// Strips nested ESC[200~/ESC[201~ markers, then wraps:
-// \x1b[200~ + sanitized_text + \x1b[201~
-```
-
-## AccessibilityManager
-
-[`AccessibilityManager`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/accessibility.ts) maintains a parallel DOM alongside the canvas element. See [[Accessibility]] for details.
-
-## Data Flow
-
-The following sequence diagram shows how data flows from `WebTerminal.write()` through the worker pipeline to the rendered canvas.
-
-```mermaid
-sequenceDiagram
-  participant App
-  participant WebTerminal
-  participant WorkerBridge
-  participant ParserWorker
-  participant SAB as SharedArrayBuffer
-  participant RenderWorker
-
-  App->>WebTerminal: write(data)
-  WebTerminal->>WorkerBridge: enqueue(data)
-  WorkerBridge->>ParserWorker: postMessage(chunk)
-  ParserWorker->>SAB: write cells + mark dirty rows
-  ParserWorker->>WorkerBridge: postMessage(parsed)
-  WorkerBridge->>WebTerminal: onDirty(rows)
-  WebTerminal->>RenderWorker: render(dirtyRows)
-  RenderWorker->>SAB: read cells
-  RenderWorker-->>canvas: draw frame
-```
+[`InputHandler`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/input-handler.ts) translates DOM keyboard, mouse, and touch events into VT escape sequences. It reads mode flags (`applicationCursorKeys`, `applicationKeypad`, `bracketedPasteMode`, `mouseProtocol`, `mouseEncoding`) from the parser state to select the correct encoding.
 
 ## Addons
 
-Addons are loaded via `WebTerminal.loadAddon(addon)`.
+Addons are loaded via `terminal.loadAddon(addon)` and implement the `ITerminalAddon` interface (`activate(terminal)` / `dispose()`).
 
 ### SearchAddon
 
-Provides regex-based text search with highlighted matches.
+[`SearchAddon`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/addons/search.ts) provides regex text search across all visible rows.
 
 ```ts
 import { SearchAddon } from '`@react-term/web`';
@@ -147,42 +95,38 @@ import { SearchAddon } from '`@react-term/web`';
 const search = new SearchAddon();
 terminal.loadAddon(search);
 
-const match = search.findNext('error', { caseSensitive: false, regex: true });
+const matches = search.findAll('error', { caseSensitive: false, regex: true });
+// matches: Array<{ row, startCol, endCol }>
+
+search.findNext('error', { wholeWord: true });
 search.findPrevious('error');
-search.clearSearch();           // remove highlights
-const current = search.getCurrentMatch();  // { row, col, length } | null
+search.clearHighlights();
 ```
-
-`SearchOptions`:
-
-| Option | Type | Description |
-|--------|------|-------------|
-| `caseSensitive` | `boolean` | Case-sensitive match |
-| `regex` | `boolean` | Treat query as a regular expression |
-| `wholeWord` | `boolean` | Match whole words only |
 
 ### WebLinksAddon
 
-Auto-detects URLs in terminal output and makes them clickable.
+[`WebLinksAddon`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/addons/web-links.ts) auto-detects `(redacted) and `https://` URLs in terminal output and exposes them as `LinkMatch` objects.
 
 ```ts
 import { WebLinksAddon } from '`@react-term/web`';
 
-const webLinks = new WebLinksAddon();
-terminal.loadAddon(webLinks);
-// URLs are now clickable; Ctrl+click (or Cmd+click on macOS) opens the link
+const links = new WebLinksAddon();
+terminal.loadAddon(links);
+
+const found = links.findLinks();
+// found: Array<{ row, startCol, endCol, url }>
 ```
 
 ### FitAddon
 
-Auto-sizes the terminal's `cols`/`rows` to fill its container element.
+[`FitAddon`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/addons/fit.ts) calculates and applies dimensions that fill the terminal's container element.
 
 ```ts
 import { FitAddon } from '`@react-term/web`';
 
 const fit = new FitAddon();
 terminal.loadAddon(fit);
-fit.fit(); // call after container resize
-```
 
-Typically used with a `ResizeObserver` on the container, or via the `autoFit` prop on the React [[React-Package|Terminal]] component.
+fit.fit();                     // resize terminal to container
+fit.proposeDimensions();       // { cols, rows } without resizing
+```

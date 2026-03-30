@@ -1,16 +1,14 @@
-This guide covers installing react-term, configuring cross-origin isolation for SharedArrayBuffer, and connecting to a PTY or WebSocket.
-
 ## Prerequisites
 
-- **Node.js** 18 or later
-- **pnpm** (for monorepo development — install with `npm install -g pnpm`)
-- **Browser** with SharedArrayBuffer support: Chrome 92+, Firefox 79+, Safari 15.2+
+- **Node.js** — v18 or later
+- **Package manager** — npm, yarn, or pnpm (the monorepo uses pnpm)
+- **Browser** — any modern browser for the Canvas 2D fallback; WebGL2 for hardware-accelerated rendering; cross-origin isolation headers for `SharedArrayBuffer` and full off-main-thread mode
 
-> **Warning:** SharedArrayBuffer requires cross-origin isolation (`COOP` + `COEP` response headers). Without these headers, react-term falls back to the Canvas 2D main-thread rendering strategy automatically.
+> **Note:** SharedArrayBuffer requires `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` headers. Without these, react-term automatically falls back to main-thread Canvas 2D.
 
 ## Installation
 
-### Web (React)
+Install the React package and its peer dependency:
 
 ```bash
 # npm
@@ -23,25 +21,24 @@ yarn add `@react-term/react` `@react-term/web`
 pnpm add `@react-term/react` `@react-term/web`
 ```
 
-### React Native
+For React Native:
 
 ```bash
 npm install `@react-term/native` `@react-term/core`
+# or
+yarn add `@react-term/native` `@react-term/core`
 ```
-
-> `@react-term/native` requires `react-native-skia` as a peer dependency.
 
 ## Configuration
 
-SharedArrayBuffer requires cross-origin isolation. Set these headers on every page that loads react-term:
+SharedArrayBuffer requires cross-origin isolation. Set these HTTP response headers on all pages that host the terminal:
 
 ```
 Cross-Origin-Opener-Policy: same-origin
 Cross-Origin-Embedder-Policy: require-corp
 ```
 
-### Express
-
+**Express**:
 ```js
 app.use((req, res, next) => {
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
@@ -50,10 +47,10 @@ app.use((req, res, next) => {
 });
 ```
 
-### Vite
+**Vite** (`vite.config.ts`):
+```ts
+import { defineConfig } from 'vite';
 
-```js
-// vite.config.ts
 export default defineConfig({
   server: {
     headers: {
@@ -64,10 +61,8 @@ export default defineConfig({
 });
 ```
 
-### Next.js
-
+**Next.js** (`next.config.js`):
 ```js
-// next.config.js
 module.exports = {
   async headers() {
     return [{
@@ -81,72 +76,85 @@ module.exports = {
 };
 ```
 
-If cross-origin isolation cannot be enabled, react-term automatically falls back to the Canvas 2D main-thread strategy.
+> **Warning:** If your page embeds third-party iframes or loads cross-origin resources without CORP headers, adding COEP may break those resources. Test thoroughly before deploying.
 
-## Minimal Usage
+## Basic Usage
 
 ```tsx
-import { useRef } from 'react';
 import { Terminal, type TerminalHandle } from '`@react-term/react`';
-
-function App() {
-  const termRef = useRef(TerminalHandle)(null);
-
-  return (
-    (Terminal
-      ref={termRef}
-      autoFit
-      fontSize={14}
-      onData={(data) =) {
-        // Send input to your PTY or WebSocket
-        websocket.send(data);
-      }}
-    />
-  );
-}
-```
-
-## Connecting to a PTY / WebSocket
-
-```tsx
-const ws = new WebSocket('wss://your-server/pty');
+import { useRef, useEffect } from 'react';
 
 function App() {
   const termRef = useRef(TerminalHandle)(null);
 
   useEffect(() => {
-    ws.onmessage = (event) => {
-      const data = event.data instanceof ArrayBuffer
-        ? new Uint8Array(event.data)
-        : new TextEncoder().encode(event.data);
-      termRef.current?.write(data);
+    const ws = new WebSocket('ws://localhost:3000/pty');
+
+    ws.onopen = () => {
+      termRef.current?.write('\x1b[1;32mConnected\x1b[0m\r\n');
     };
+    ws.onmessage = (e) => {
+      // e.data may be a Blob or ArrayBuffer depending on your WebSocket config
+      termRef.current?.write(new Uint8Array(e.data));
+    };
+
+    return () => ws.close();
   }, []);
 
   return (
     (Terminal
       ref={termRef}
       autoFit
+      fontSize={14}
       onData={(data) =) ws.send(data)}
       onResize={({ cols, rows }) => ws.send(JSON.stringify({ type: 'resize', cols, rows }))}
+      style={{ height: '100vh' }}
     />
   );
 }
 ```
 
-## Rendering Strategies
+## Connecting to a PTY
 
-react-term selects the best strategy automatically:
-
-| Strategy | Conditions | Best For |
-|----------|-----------|----------|
-| **Full Worker** | SAB + OffscreenCanvas available | Production (cross-origin isolated) |
-| **Parser Worker** | SAB available, no OffscreenCanvas | Most modern browsers |
-| **Main Thread** | No SAB | Universal fallback |
-
-You can override the strategy with the `renderMode` prop on `Terminal`:
+The `onData` callback receives `Uint8Array` chunks whenever the user types or pastes. Forward these directly to your PTY or WebSocket:
 
 ```tsx
-(Terminal renderMode="main" /)    {/* force main thread */}
-(Terminal renderMode="offscreen" /) {/* force offscreen worker */}
+const encoder = new TextEncoder();
+
+(Terminal
+  onData={(data) =) {
+    // data is already a Uint8Array — send directly
+    ptySocket.send(data);
+  }}
+  onResize={({ cols, rows }) => {
+    ptySocket.send(encoder.encode(`\x1b[8;${rows};${cols}t`));
+  }}
+/>
 ```
+
+When PTY data arrives, write it to the terminal:
+
+```ts
+ptySocket.onmessage = (e) => {
+  termRef.current?.write(e.data instanceof ArrayBuffer
+    ? new Uint8Array(e.data)
+    : e.data
+  );
+};
+```
+
+## Rendering Strategy Selection
+
+react-term auto-selects the best available strategy:
+
+1. **Full Worker** (SAB + OffscreenCanvas) — parser and renderer in separate workers; main thread free for React
+2. **Parser Worker** (SAB only) — parser in worker, WebGL2 on main thread
+3. **Main Thread** (fallback) — Canvas 2D on main thread; works in all browsers
+
+Force a specific strategy with `renderMode` and `renderer` props:
+
+```tsx
+(Terminal renderer="canvas2d" renderMode="main" /)
+```
+
+See [[Rendering]] for full details on the decision tree and renderer internals.
