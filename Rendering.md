@@ -1,92 +1,62 @@
-react-term includes three rendering backends and auto-detects the best one at runtime. The renderer is separated from the VT parser; all backends implement the `IRenderer` interface defined in [`packages/web/src/renderer.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/renderer.ts).
+react-term auto-detects the best rendering strategy at initialization time and falls back gracefully when capabilities are unavailable.
 
-## Strategy Decision Tree
+## Strategy Selection
+
+The following decision tree shows how `WebTerminal` selects a strategy:
 
 ```mermaid
 flowchart TD
-  A[Start] --> B{SharedArrayBuffer\navailable?}
-  B -- No --> MT["Canvas2DRenderer\n(main thread)"]
-  B -- Yes --> C{OffscreenCanvas\navailable?}
-  C -- No --> PW["Parser Worker +\nWebGLRenderer\n(main thread)"]
-  C -- Yes --> D{renderMode?}
-  D -- offscreen --> FW["Full Worker Mode\nParser Worker +\nRender Worker"]
-  D -- main --> PW
-  D -- auto --> E{WebGL2\navailable?}
-  E -- No --> MT
-  E -- Yes --> FW
+  A["Initialize WebTerminal"] --> B{"crossOriginIsolated\n& OffscreenCanvas?"}
+  B -- Yes --> C["Full Worker mode\nParser + Render in Workers"]
+  B -- No --> D{"crossOriginIsolated\n(SAB available)?"}
+  D -- Yes --> E["Parser Worker mode\nParser in Worker + WebGL2 on main thread"]
+  D -- No --> F["Main Thread mode\nCanvas 2D fallback"]
 ```
 
-| Strategy | `renderMode` | `renderer` | Parser thread | Render thread |
-|----------|-------------|------------|---------------|---------------|
-| Full Worker | `auto`/`offscreen` | `auto`/`webgl` | Web Worker | Render Worker (OffscreenCanvas) |
-| Parser Worker | `auto`/`main` | `auto`/`webgl` | Web Worker | Main Thread |
-| Main Thread | any | `canvas2d` or fallback | Main Thread | Main Thread |
+| Strategy | Parser | Renderer | Main thread work |
+|----------|--------|----------|------------------|
+| Full Worker | Web Worker | OffscreenCanvas Worker (WebGL2) | DOM events only |
+| Parser Worker | Web Worker | Main thread (WebGL2) | Render + DOM events |
+| Main Thread | Main thread | Main thread (Canvas 2D) | Everything |
 
-## WebGLRenderer
+> **Note:** `renderMode` and `renderer` props on `Terminal` can override the auto-detected strategy.
 
-[`WebGLRenderer`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/webgl-renderer.ts) delivers hardware-accelerated rendering with a fixed draw call budget of **2 per frame**.
+## WebGL2 Renderer
 
-**Background pass** — renders colored rectangles for each cell background using instanced geometry. Each instance carries: cell position, background color (RGBA float), and selection/highlight overlay.
+[`WebGLRenderer`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/webgl-renderer.ts) achieves high throughput through:
 
-**Foreground pass** — renders glyphs from the atlas texture using instanced geometry. Each instance carries: cell position, atlas UV coordinates, foreground color.
+**GlyphAtlas** — glyphs are rasterized into an alpha-only WebGL texture on demand. The atlas key is `(codepoint, bold, italic)`. Color is applied at render time by multiplying the alpha channel against the desired foreground color, so one atlas entry serves all color variants of a glyph.
 
-**Alpha-only glyph atlas** — glyphs are rasterized once per (codepoint, bold, italic) combination into a single-channel (`R8`) texture. The shader multiplies the atlas alpha against the foreground color at render time. This avoids duplicating glyphs for every possible foreground color (the Warp/Zed approach).
+**Instanced rendering** — each frame issues exactly two `drawArraysInstanced` calls:
+1. Background pass — one instance per cell with a non-default background color; each instance carries `(x, y, width, height, r, g, b, a)`.
+2. Glyph pass — one instance per visible glyph; each instance carries atlas UV coordinates, position, and foreground color.
 
-```
-Glyph atlas layout:
-┌─────────────────────────────┐
-│  A  │  B  │  C  │  ...     │  Row 0: regular
-│  A  │  B  │  C  │  ...     │  Row N: bold
-│  A  │  B  │  C  │  ...     │  Row M: italic
-└─────────────────────────────┘
-All pixels: alpha only (R8 format)
-```
+This keeps draw call overhead constant regardless of terminal size or content density.
 
-**SharedWebGLContext** — when `TerminalPane` renders multiple panes, a single `WebGL2RenderingContext` is shared across all `WebGLRenderer` instances. Each pane calls `gl.scissor()` + `gl.viewport()` to restrict drawing to its region. This bypasses Chrome's hard limit of 16 WebGL contexts per page.
+**Dirty row optimization** — only rows flagged dirty in the `CellGrid` are re-issued as instances. Unchanged rows reuse the previous frame's instance data.
 
-## Canvas2DRenderer
+## Canvas 2D Renderer
 
-[`Canvas2DRenderer`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/renderer.ts) is the universal fallback, implemented using the `CanvasRenderingContext2D` API.
+[`Canvas2DRenderer`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/renderer.ts) is the universal fallback. It renders cells using the standard 2D canvas API (`fillRect` + `fillText` per cell). All terminals that do not have WebGL2 available use this renderer, including Safari versions prior to WebGL2 support.
 
-- Measures cell dimensions using `measureText` on the first render
-- Per-frame: iterates dirty rows, fills background rects, then draws each glyph string
-- Renders the cursor as a solid block, underline, or bar based on `CursorState.style`
-- Selection is drawn as a translucent overlay; search highlights use a distinct color
+`Canvas2DRenderer` also implements the full `IRenderer` interface including `setHighlights()` for search result rendering.
 
 ## OffscreenCanvas Render Worker
 
-When `renderMode` is `'offscreen'` (or `'auto'` with SAB + OffscreenCanvas available), `RenderBridge` transfers canvas control to a render Web Worker via `transferControlToOffscreen()`. The worker:
+[`RenderBridge`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/render-bridge.ts) transfers an `OffscreenCanvas` to a render worker at startup:
 
-1. Receives the `SharedArrayBuffer` and a reference to the transferred `OffscreenCanvas`
-2. Runs the `WebGLRenderer` in its own event loop
-3. Reads dirty-row bits and cursor data from the SAB using `Atomics.load` each frame
-4. Reports FPS back to the main thread via `postMessage`
-
-This allows the GPU work to be fully decoupled from both React rendering and VT parsing.
-
-## 256-Color Palette
-
-Both `Canvas2DRenderer` and `WebGLRenderer` use a shared `build256Palette` helper:
-
-- **Indices 0–15** — mapped from the active `Theme` object (ANSI colors)
-- **Indices 16–231** — 6×6×6 RGB color cube
-- **Indices 232–255** — grayscale ramp (8–238, step 10)
-
-RGB colors (SGR 38;2;r;g;b and 48;2;r;g;b) are stored separately in `CellGrid.rgbColors` and bypass the palette index entirely.
-
-## IRenderer Interface
-
-```ts
-interface IRenderer {
-  attach(canvas: HTMLCanvasElement, grid: CellGrid, cursor: CursorState): void;
-  render(): void;
-  resize(cols: number, rows: number): void;
-  setTheme(theme: Theme): void;
-  setSelection(selection: SelectionRange | null): void;
-  setHighlights(highlights: HighlightRange[]): void;
-  getCellSize(): { width: number; height: number };
-  dispose(): void;
-}
+```js
+const offscreen = canvas.transferControlToOffscreen();
+worker.postMessage({ type: 'init', canvas: offscreen }, [offscreen]);
 ```
 
-All renderer backends implement this interface, making them interchangeable.
+Once transferred, no main-thread calls touch the canvas. The worker owns the WebGL2 context and drives the render loop independently, responding to dirty-row notifications from the parser worker via shared memory.
+
+## SharedWebGLContext for Multi-Pane
+
+[`SharedWebGLContext`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/shared-context.ts) allows multiple terminal panes to share one `WebGL2RenderingContext`, bypassing Chrome's per-page limit of 16 WebGL contexts:
+
+- A single canvas is sized to the full pane container.
+- Each terminal pane registers a viewport rectangle (CSS pixels relative to the canvas).
+- Each frame, `SharedWebGLContext` iterates over registered panes, sets `gl.viewport` and `gl.scissor` per pane, and draws that pane's cell grid.
+- `TerminalPane` in `@react-term/react` uses `SharedWebGLContext` automatically for all multi-pane layouts.

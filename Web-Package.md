@@ -1,44 +1,12 @@
-The `@react-term/web` package provides the browser-side terminal engine: the [`WebTerminal`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/web-terminal.ts) orchestrator, off-main-thread parser and render workers, two renderer backends, input handling, accessibility support, and a composable addon system.
+`@react-term/web` is the browser-side orchestration layer of react-term. It wires together the parser, renderers, input handling, accessibility, and addons into the `WebTerminal` class.
+
+**Source:** [`packages/web/src/`](https://github.com/rahulpandita/react-term/tree/main/packages/web/src)
 
 ## WebTerminal
 
-[`WebTerminal`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/web-terminal.ts) is the central class that wires together all subsystems. It creates the `(canvas)` element, owns the `BufferSet`, selects and initialises the appropriate worker bridges and renderer, and exposes the public API.
+[`WebTerminal`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/web-terminal.ts) is the main orchestrator. It owns the canvas element, selects a rendering strategy at construction time, creates the `WorkerBridge` and/or `RenderBridge`, instantiates the `InputHandler`, and exposes the public `write`, `resize`, `loadAddon`, and `dispose` APIs.
 
-```ts
-import { WebTerminal } from '`@react-term/web`';
-
-const term = new WebTerminal(containerElement, {
-  cols: 80,
-  rows: 24,
-  fontSize: 14,
-  fontFamily: '"Cascadia Code", monospace',
-  scrollback: 1000,
-  useWorker: true,       // use parser worker (default: SAB_AVAILABLE)
-  renderer: 'auto',      // 'auto' | 'webgl' | 'canvas2d'
-  renderMode: 'auto',    // 'auto' | 'offscreen' | 'main'
-  onData: (bytes) => pty.write(bytes),
-  onResize: ({ cols, rows }) => pty.resize(cols, rows),
-  onTitleChange: (title) => { document.title = title; },
-});
-```
-
-### Key methods
-
-| Method | Description |
-|---|---|
-| `write(data: string \| Uint8Array)` | Send VT data from the PTY to the terminal |
-| `resize(cols, rows)` | Resize the terminal grid |
-| `fit()` | Auto-size to the container element |
-| `focus()` / `blur()` | Focus or blur the hidden input textarea |
-| `setTheme(partial)` | Update the colour theme at runtime |
-| `setFont(fontSize, fontFamily)` | Change the font without recreating the terminal |
-| `getCellSize()` | Return `{ width, height }` in device pixels |
-| `loadAddon(addon)` | Attach an addon (see [[Web-Package#Addons]]) |
-| `dispose()` | Tear down all workers, canvas, and event listeners |
-
-## Data-flow: write path
-
-The following sequence shows how PTY bytes move from `WebTerminal.write()` through the worker boundary to the canvas.
+The write data flow through the worker path:
 
 ```mermaid
 sequenceDiagram
@@ -46,153 +14,155 @@ sequenceDiagram
   participant WebTerminal
   participant WorkerBridge
   participant ParserWorker
-  participant SharedArrayBuffer
-  participant RenderBridge
-  participant RenderWorker
+  participant CellGrid
+  participant Renderer
 
-  App->>WebTerminal: write(bytes)
-  WebTerminal->>WorkerBridge: write(bytes)
-  WorkerBridge->>ParserWorker: postMessage(bytes) [flow-controlled]
-  ParserWorker->>SharedArrayBuffer: VTParser mutates CellGrid
-  ParserWorker-->>WorkerBridge: ack (watermark)
-  SharedArrayBuffer-->>RenderWorker: dirty-row bits polled
-  RenderWorker->>RenderBridge: frame rendered on OffscreenCanvas
+  App->>WebTerminal: write(data)
+  WebTerminal->>WorkerBridge: enqueue(data)
+  WorkerBridge-->>WorkerBridge: flow control check
+  WorkerBridge->>ParserWorker: postMessage(ArrayBuffer)
+  ParserWorker->>CellGrid: write cells (SAB direct)
+  ParserWorker-->>WorkerBridge: ack (rows dirty)
+  WorkerBridge-->>WebTerminal: resume if paused
+  CellGrid-->>Renderer: dirty rows trigger redraw
 ```
-
-When `SharedArrayBuffer` is unavailable, the parser worker transfers a cloned `Uint8Array` back to the main thread, which applies it to a main-thread `CellGrid` before the renderer reads it.
 
 ## WorkerBridge
 
-[`WorkerBridge`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/worker-bridge.ts) manages the lifecycle of the parser `Worker` and enforces flow control with a high/low watermark scheme to prevent unbounded memory growth when the PTY produces data faster than the parser can consume it.
+[`WorkerBridge`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/worker-bridge.ts) manages the parser worker lifecycle:
 
-- **SAB path** — the shared `CellGrid` buffer is passed to the worker at initialisation; the worker writes cells directly with no copy on the return path.
-- **Transferable path** — when `SharedArrayBuffer` is unavailable, the worker transfers an `ArrayBuffer` snapshot back to the main thread after each parse batch.
+- **SAB mode** — when `SharedArrayBuffer` is available and the grid is shared, the worker receives the buffer pointer at init and writes cells directly into shared memory.
+- **Transferable fallback** — when SAB is unavailable, parsed cell data is transferred back to the main thread via `Transferable` `ArrayBuffer` objects after each batch.
+- **Flow control** — a high/low watermark scheme prevents unbounded queuing: data stops being sent to the worker when pending bytes exceed the high watermark and resumes when they drop below the low watermark. Watermarks are reset on resize.
 
 ## RenderBridge
 
-[`RenderBridge`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/render-bridge.ts) owns the `OffscreenCanvas` render worker. On construction it calls `canUseOffscreenCanvas()` to detect browser support, then transfers the canvas to the worker and sends it a `SharedArrayBuffer`-backed `CellGrid` reference so the render loop runs entirely off the main thread.
+[`RenderBridge`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/render-bridge.ts) manages the render worker:
 
-## Renderers
+- Detects `OffscreenCanvas` support via `canUseOffscreenCanvas()`.
+- Transfers the canvas to the render worker so all WebGL2 calls happen off-thread.
+- When `OffscreenCanvas` is unavailable, falls back to main-thread rendering.
 
-### WebGLRenderer
+## Canvas2DRenderer
 
-[`WebGLRenderer`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/webgl-renderer.ts) uses WebGL2 instanced rendering to draw the terminal in two draw calls per frame:
+[`Canvas2DRenderer`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/renderer.ts) is the universal fallback renderer. It draws cells using the 2D canvas API with per-cell `fillText` and `fillRect` calls. It supports the full `IRenderer` interface including highlight ranges for search results.
 
-1. **Background pass** — one instanced quad per cell encoding background colour.
-2. **Glyph pass** — one instanced quad per cell sampling from an alpha-only glyph atlas.
+## WebGLRenderer
 
-The glyph atlas is built lazily: glyphs are rasterised into an `OffscreenCanvas` and uploaded to a `WebGLTexture` on first use.
+[`WebGLRenderer`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/webgl-renderer.ts) uses WebGL2 for high-performance rendering:
 
-`SharedWebGLContext` allows multiple `WebGLRenderer` instances to share a single GL context, working around the Chrome limit of 16 active WebGL contexts per page (relevant for multi-pane layouts).
-
-### Canvas2DRenderer
-
-[`Canvas2DRenderer`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/renderer.ts) is the universal fallback. It uses the 2D Canvas API and requires no special browser capabilities. The renderer auto-detects support and is selected when WebGL2 or `OffscreenCanvas` are not available.
+- **GlyphAtlas** — rasterizes glyphs on demand onto an alpha-only texture. Glyphs are keyed by codepoint, bold, and italic flags.
+- **Instanced rendering** — each frame issues exactly two draw calls: one for background rectangles and one for foreground glyphs, both using `drawArraysInstanced`.
+- **Per-instance data** — background instances carry position, size, and color; glyph instances carry atlas coordinates, position, and color multiplier.
+- **SharedWebGLContext** — a single `WebGLContext` can be shared across multiple terminal panes (see below).
 
 ## InputHandler
 
-[`InputHandler`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/input-handler.ts) captures keyboard, mouse, touch, and clipboard events. It uses a hidden `(textarea)` as the focus target — essential for triggering the virtual keyboard on iOS Safari and Android Chrome.
+[`InputHandler`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/input-handler.ts) captures all user input:
 
-### Configuration methods
+- **Keyboard** — a hidden `(textarea)` captures keydown/keyup events. On mobile, this triggers the virtual keyboard. IME composition (CJK input) is handled correctly.
+- **Mouse** — supports X10, VT200, drag, and any-event protocols with default and SGR encoding.
+- **Touch** — tap to focus, pan to scroll, long-press to select, pinch to zoom via the shared `GestureHandler` from `@react-term/core`.
+- **Clipboard** — bracketed paste (DEC mode 2004), copy tooltip for iOS.
+- **Focus events** — sends focus/blur sequences when `sendFocusEvents` is enabled.
 
-| Method | Description |
-|---|---|
-| `attach(container, cellWidth, cellHeight)` | Mount the textarea and register event listeners |
-| `setBracketedPasteMode(enabled)` | Wrap paste events in `ESC[200~` / `ESC[201~` |
-| `setMouseProtocol(protocol)` | `'none'` \| `'x10'` \| `'normal'` \| `'button'` \| `'any'` |
-| `setMouseEncoding(encoding)` | `'default'` \| `'utf8'` \| `'sgr'` \| `'urxvt'` |
-| `setSendFocusEvents(enabled)` | Emit `ESC[I` / `ESC[O` on focus/blur |
-| `setApplicationCursorKeys(enabled)` | Switch cursor-key sequences to SS3 form (`ESC O A`) |
-| `setKittyFlags(flags)` | Set Kitty keyboard protocol flags (see below) |
-| `updateCellSize(w, h)` | Keep touch-to-cell mapping in sync after resize |
+### Kitty Keyboard Protocol
 
-### Kitty keyboard protocol
+`InputHandler` tracks Kitty flags set by the VTParser via `setKittyFlags(flags)`:
 
-`InputHandler` implements the **Kitty keyboard protocol** ([`packages/web/src/input-handler.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/input-handler.ts)). The active flag set is mirrored from `VTParser.kittyFlags` and updated by calling `setKittyFlags(flags)`.
+| Flag | Value | Effect |
+|------|-------|--------|
+| Disambiguate | 1 | Ambiguous keys use CSI u encoding (`keyToSequence`) |
+| Report event types | 2 | Key sequences include `:eventType` suffix |
 
-**Flag 1 — disambiguate escape codes**
+When **flag 2** (report event types) is active, the `:eventType` sub-parameter is appended to the modifier field of all enhanced sequences:
 
-When bit 1 is set (`kittyFlags & 1`), `keyToSequence()` delegates to the internal `_keyToSequenceKitty()` path, which uses CSI u encoding to make previously ambiguous keys uniquely identifiable:
+| Event | Trigger | Type | Example (Ctrl+a) |
+|-------|---------|------|------------------|
+| Press | keydown, `repeat=false` | 1 | `\x1b[97;5:1u` |
+| Repeat | keydown, `repeat=true` | 2 | `\x1b[97;5:2u` |
+| Release | keyup | 3 | `\x1b[97;5:3u` |
 
-| Key | Legacy sequence | Kitty disambiguate |
-|---|---|---|
-| Escape | `\x1b` | `\x1b[27u` |
-| Ctrl+a | `\x01` | `\x1b[97;5u` |
-| Alt+a | `\x1ba` | `\x1b[97;3u` |
-| Ctrl+Alt+a | — | `\x1b[97;7u` |
-| Shift+Tab | `\x1b[Z` | `\x1b[9;2u` |
-| Ctrl+ArrowUp | — | `\x1b[1;5A` |
-| Shift+Delete | — | `\x1b[3;2~` |
-| Ctrl+F1 | — | `\x1b[1;5P` |
-
-The modifier wire value is `1 + bitmask` where the bitmask is shift=1, alt=2, ctrl=4. Unmodified keys that are unambiguous in legacy encoding (plain arrow keys, Enter, Backspace) are passed through unchanged.
-
-The flag can be toggled at runtime:
-
-```ts
-// Enable disambiguate mode
-term.inputHandler.setKittyFlags(1);
-
-// Restore legacy mode
-term.inputHandler.setKittyFlags(0);
-```
-
-`VTParser` fires the registered `onKittyFlags` callback when it processes a CSI =/>/</?  u sequence, which the worker bridge forwards to `InputHandler.setKittyFlags()` so the flag stays in sync with the PTY-side state.
+`keyToSequence(e)` now passes `e.repeat ? 2 : 1` as the event type to `_keyToSequenceKitty`. The new public method `keyUpToSequence(e)` produces release sequences (event type 3) and returns `null` when flag 2 is not set or when the key falls back to legacy encoding. A `keyup` listener on the textarea is registered when the handler is attached and cleaned up in `dispose()`.
 
 ## AccessibilityManager
 
-[`AccessibilityManager`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/accessibility.ts) maintains a parallel ARIA DOM alongside the canvas so screen readers can announce terminal output. It throttles DOM updates to avoid layout thrashing and uses `role="log"` with `aria-live="polite"` on the output container. See [[Accessibility]] for full details.
+[`AccessibilityManager`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/accessibility.ts) maintains a parallel DOM for screen readers:
+
+- An off-screen container with `role="grid"` and `aria-label="Terminal output"` mirrors the visible terminal content.
+- Each row is an element with `role="row"`, `aria-posinset`, and `aria-setsize`.
+- A live region (`role="log"`, `aria-live="polite"`) announces new output at a throttled rate to avoid overwhelming screen readers.
+- Updates are coalesced via a `setTimeout`-based throttle (`THROTTLE_MS`).
+
+## SharedWebGLContext
+
+[`SharedWebGLContext`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/shared-context.ts) allows multiple terminal panes to share one WebGL2 context, bypassing Chrome's per-page limit of 16 WebGL contexts:
+
+- Each registered terminal provides its `CellGrid`, `CursorState`, and a viewport rectangle.
+- Per-frame rendering uses `gl.viewport` and `gl.scissor` to partition the shared canvas into pane regions.
+- Typically used by `TerminalPane` in `@react-term/react` for multi-pane split layouts.
 
 ## Addons
 
-Addons implement `ITerminalAddon` and are registered via `WebTerminal.loadAddon(addon)`.
+Addons implement the `ITerminalAddon` interface and are loaded via `terminal.loadAddon(addon)`.
 
 ### SearchAddon
 
+[`SearchAddon`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/addons/search.ts) provides regex text search with highlighted matches:
+
 ```ts
-import { SearchAddon } from '`@react-term/web`/addons';
+import { SearchAddon } from '`@react-term/web`';
 
 const search = new SearchAddon();
-term.loadAddon(search);
+terminal.loadAddon(search);
 
-// Find all matches
-const matches = search.findAll('error', { caseSensitive: false, regex: false });
-// Highlight them on the canvas
-term.setHighlights(matches.map(m => ({ row: m.row, startCol: m.startCol, endCol: m.endCol })));
+// Find next match (returns SearchMatch | null)
+const match = search.findNext('error', { caseSensitive: false, regex: true });
+
+// Find previous match
+search.findPrevious('error');
+
+// Clear all highlights
+search.clearHighlights();
 ```
 
-`SearchAddon` walks every row of the active `CellGrid` using `extractRowText`, builds a regex from the query, and returns an array of `SearchMatch` objects (`{ row, startCol, endCol }`). Options: `caseSensitive`, `wholeWord`, `regex`.
+`SearchOptions` fields:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `caseSensitive` | `boolean` | Case-sensitive match |
+| `regex` | `boolean` | Treat query as a regular expression |
+| `wholeWord` | `boolean` | Match whole words only |
 
 ### WebLinksAddon
 
+[`WebLinksAddon`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/addons/web-links.ts) auto-detects URLs in terminal output and makes them clickable:
+
 ```ts
-import { WebLinksAddon } from '`@react-term/web`/addons';
+import { WebLinksAddon } from '`@react-term/web`';
 
-const links = new WebLinksAddon({
-  handler: (url) => window.open(url, '_blank'),
-});
-term.loadAddon(links);
+// Default handler opens URL in new tab
+const links = new WebLinksAddon();
+terminal.loadAddon(links);
+
+// Custom click handler
+const links = new WebLinksAddon((url) => myRouter.navigate(url));
+terminal.loadAddon(links);
 ```
-
-`WebLinksAddon` scans each row for `(redacted) and `https://` URLs using a built-in regex and calls the configured `handler` when the user clicks a detected link.
 
 ### FitAddon
 
+[`FitAddon`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/addons/fit.ts) resizes the terminal to fill its container element:
+
 ```ts
-import { FitAddon } from '`@react-term/web`/addons';
+import { FitAddon } from '`@react-term/web`';
 
 const fit = new FitAddon();
-term.loadAddon(fit);
+terminal.loadAddon(fit);
 
-// Resize terminal to fill container
-const dims = fit.proposeDimensions();
-if (dims) term.resize(dims.cols, dims.rows);
+// Fit to container (call after layout changes or window resize)
+fit.fit();
 
-// Re-fit on window resize
-window.addEventListener('resize', () => {
-  const d = fit.proposeDimensions();
-  if (d) term.resize(d.cols, d.rows);
-});
+// Query dimensions without applying
+const dims = fit.proposeDimensions(); // { cols, rows } | null
 ```
-
-`FitAddon.proposeDimensions()` reads the container element's `clientWidth`/`clientHeight` and divides by the current cell size to compute the maximum integer column and row count that fits without overflow. Returns `null` if the terminal is not yet attached.

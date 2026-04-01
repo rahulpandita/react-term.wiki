@@ -1,75 +1,44 @@
-react-term uses an off-main-thread architecture that keeps the VT parser and (optionally) the renderer out of the browser's main thread, ensuring terminal I/O never blocks user interaction.
+react-term uses an off-main-thread architecture where the VT parser and optionally the renderer run in Web Workers, keeping the main thread free for DOM event handling and React coordination.
 
-## System Overview
-
-The following diagram shows the three-layer data flow from PTY input to pixels on screen.
+The diagram below shows the full-worker data path:
 
 ```mermaid
 flowchart LR
-  PTY["PTY / WebSocket"] --> MW["Parser Worker\n(VTParser + BufferSet)"]
-  MW -- SharedArrayBuffer --> RW["Render Worker\n(WebGL2 / OffscreenCanvas)"]
-  MW -- "flush msg" --> MT["Main Thread\n(React + DOM events)"]
-  RW --> C["(canvas)"]
-  MT --> C
+  PTY["PTY / WebSocket"] --> WT["WebTerminal\n(Main Thread)"]
+  WT -->|"ArrayBuffer / SAB"| PW["Parser Worker\n(VTParser)"]
+  PW -->|"writes cells"| SAB["SharedArrayBuffer\nCellGrid"]
+  SAB -->|"dirty row bits"| RW["Render Worker\n(WebGL2)"]
+  RW -->|"draw calls"| CV["(canvas)\n(OffscreenCanvas)"]
+  WT -->|"DOM events"| IH["InputHandler"]
+  IH -->|"VT sequences"| PTY
 ```
 
-**Parser Worker** — runs [`VTParser`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/parser/index.ts) and `BufferSet`. It writes decoded cell data directly into the SharedArrayBuffer and sets dirty-row bits using `Atomics.store`.
+## Rendering Modes
 
-**Render Worker** — runs on an `OffscreenCanvas`. It reads the shared cell grid and dirty bits each frame, then issues two WebGL2 draw calls: one for backgrounds, one for foreground glyphs.
-
-**Main Thread** — handles DOM events (keyboard, mouse, resize) and React component lifecycle. It never touches terminal data directly.
-
-## Rendering Strategies
-
-react-term auto-detects the best strategy at startup:
-
-| Strategy | Requirements | Parser location | Renderer location |
-|----------|-------------|-----------------|-------------------|
-| **Full Worker** | SAB + OffscreenCanvas | Web Worker | Render Worker (OffscreenCanvas) |
-| **Parser Worker** | SAB only | Web Worker | Main Thread (WebGL2) |
-| **Main Thread** | None | Main Thread | Main Thread (Canvas 2D) |
-
-See [[Rendering]] for the full decision tree and implementation details.
+| Mode | Requirements | Parser location | Renderer location |
+|------|-------------|-----------------|-------------------|
+| Full Worker | SAB + OffscreenCanvas | Web Worker | Web Worker |
+| Parser Worker | SAB only | Web Worker | Main thread (WebGL2) |
+| Main Thread | None | Main thread | Main thread (Canvas 2D) |
 
 ## SharedArrayBuffer Cell Grid
 
-[`CellGrid`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/cell-grid.ts) backs the terminal display in a contiguous `SharedArrayBuffer` (or `ArrayBuffer` fallback). Each cell occupies 2 × `Uint32`:
+The [`CellGrid`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/cell-grid.ts) is backed by a `SharedArrayBuffer` when cross-origin isolation is active (`crossOriginIsolated === true`). Each cell occupies 2 × `Uint32` (8 bytes):
 
-```
-Word 0: [0-20] codepoint  [21] fg-is-rgb  [22] bg-is-rgb  [23-30] fg-index  [31] dirty
-Word 1: [0-7]  bg-index   [8] bold  [9] italic  [10] underline  [11] strikethrough
-                          [12-13] underline-style  [14] inverse  [15] wide
-```
+- **Word 0** — Unicode codepoint (21 bits), column width, SGR attribute flags, foreground color type marker
+- **Word 1** — foreground RGB (when 24-bit marker set) or background color
+- Dirty row bits are tracked separately; only rows flagged dirty are re-rendered each frame
 
-A separate `Int32Array` (one element per row) holds dirty-row flags. The parser sets flags with `Atomics.store`; the renderer clears them with `Atomics.store` after each frame. This lock-free protocol avoids any mutex overhead.
+When SAB is unavailable, `CellGrid` falls back to a plain `ArrayBuffer` and cell data is transferred via `Transferable` objects after each parse batch.
 
-The grid uses a **circular row buffer**: scrolling rotates a single integer offset instead of copying cell data, keeping full-screen scroll O(1).
+## Parser Worker Lifecycle
 
-## Worker Lifecycle
+[`WorkerBridge`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/worker-bridge.ts) manages the parser worker:
 
-```mermaid
-sequenceDiagram
-  participant MT as Main Thread
-  participant PW as Parser Worker
-  participant RW as Render Worker
-  MT->>PW: init(cols, rows, sharedBuffer?)
-  MT->>RW: init(offscreenCanvas, sharedBuffer)
-  loop Terminal data
-    MT->>PW: write(chunk)
-    PW->>PW: VTParser.parse()
-    PW->>MT: flush(cursorData, isAlternate)
-    MT->>RW: update(cursor, selection)
-    RW->>RW: WebGL2 draw (2 calls)
-  end
-  MT->>PW: resize(cols, rows)
-  MT->>RW: resize(cols, rows)
-```
+1. On initialization, if SAB is available, the shared buffer pointer is transferred to the worker so writes go directly to shared memory with no copying.
+2. Flow control uses a watermark scheme: writes pause when pending bytes exceed the high watermark and resume when they fall below the low watermark, preventing unbounded memory growth on fast PTY output.
+3. On resize, pending flow-control state is reset since stale data is irrelevant to the new grid dimensions.
 
-## Flow Control
+## Render Worker Lifecycle
 
-[`WorkerBridge`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/worker-bridge.ts) applies a watermark scheme to prevent unbounded memory growth when the PTY produces data faster than the worker can parse it:
-
-- **HIGH watermark** — 500 KB pending bytes: new writes are queued on the main thread
-- **LOW watermark** — 100 KB pending bytes: queued writes are drained and forwarded
-
-SAB-enabled paths transfer only cursor metadata back; non-SAB paths transfer the full cell buffer as a `Transferable ArrayBuffer`.
+[`RenderBridge`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/render-bridge.ts) transfers an `OffscreenCanvas` to a dedicated render worker on startup. The render worker reads from the `SharedArrayBuffer` cell grid and issues WebGL2 draw calls directly, without any main-thread involvement in the render path.

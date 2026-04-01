@@ -1,151 +1,121 @@
-The `@react-term/react` package wraps `WebTerminal` in idiomatic React components. It provides `Terminal` for single-instance use and `TerminalPane` for split-pane multi-terminal layouts. Source: [`packages/react/src/`](https://github.com/rahulpandita/react-term/tree/main/packages/react/src).
+`@react-term/react` provides ready-to-use React components that wrap `@react-term/web` with declarative props and an imperative ref handle.
+
+**Source:** [`packages/react/src/`](https://github.com/rahulpandita/react-term/tree/main/packages/react/src)
 
 ## Terminal Component
 
 [`Terminal`](https://github.com/rahulpandita/react-term/blob/main/packages/react/src/Terminal.tsx) is a `forwardRef` component that mounts a `WebTerminal` instance into a `(div)` container.
 
+### Props (`TerminalProps`)
+
+| Prop | Type | Description |
+|------|------|-------------|
+| `cols` | `number` | Initial column count (default: 80) |
+| `rows` | `number` | Initial row count (default: 24) |
+| `fontSize` | `number` | Font size in pixels |
+| `fontFamily` | `string` | CSS font family string |
+| `theme` | `Theme` | Color theme (16 ANSI colors + special colors) |
+| `scrollback` | `number` | Scrollback buffer line count |
+| `onData` | `(data: Uint8Array) => void` | Called when user types; forward to PTY |
+| `onResize` | `(cols: number, rows: number) => void` | Called when terminal dimensions change |
+| `onTitleChange` | `(title: string) => void` | Called on OSC 0/1/2 title sequences |
+| `autoFit` | `boolean` | Auto-resize to container using `FitAddon` |
+| `className` | `string` | CSS class for the container div |
+| `style` | `CSSProperties` | Inline style for the container div |
+| `renderMode` | `'auto' \| 'worker' \| 'main'` | Override rendering strategy |
+| `renderer` | `'auto' \| 'webgl' \| 'canvas2d'` | Override renderer type |
+| `useWorker` | `boolean` | Force parser worker on/off |
+
+### Imperative Handle (`TerminalHandle`)
+
+Access via `ref.current` after mounting:
+
 ```tsx
-import { Terminal, type TerminalHandle } from '`@react-term/react`';
-import { useRef } from 'react';
+const termRef = useRef(TerminalHandle)(null);
 
-function App() {
-  const termRef = useRef(TerminalHandle)(null);
+(Terminal ref={termRef} onData={handleData} /)
 
-  return (
-    (Terminal
-      ref={termRef}
-      cols={80}
-      rows={24}
-      fontSize={14}
-      fontFamily="'Menlo', monospace"
-      theme={{ background: '#1e1e1e', foreground: '#d4d4d4' }}
-      scrollback={1000}
-      renderer="auto"
-      renderMode="auto"
-      useWorker={true}
-      autoFit={true}
-      onData={(data) =) socket.send(data)}
-      onResize={({ cols, rows }) => pty.resize(cols, rows)}
-      onTitleChange={(title) => (document.title = title)}
-      className="my-terminal"
-      style={{ height: '100vh' }}
-    />
-  );
-}
+// Write PTY output to terminal
+termRef.current?.write(data);
+
+// Programmatic resize
+termRef.current?.resize(120, 40);
+
+// Focus / blur the terminal
+termRef.current?.focus();
+termRef.current?.blur();
+
+// Fit to container (when autoFit is false)
+termRef.current?.fit();
 ```
 
-### TerminalProps
-
-| Prop | Type | Default | Description |
-|------|------|---------|-------------|
-| `cols` | `number` | `80` | Initial column count |
-| `rows` | `number` | `24` | Initial row count |
-| `fontSize` | `number` | `16` | Font size in pixels |
-| `fontFamily` | `string` | `'Courier New', monospace` | Font family |
-| `theme` | `Partial(Theme)` | VS Code Dark+ | Color theme |
-| `scrollback` | `number` | `1000` | Scrollback line limit |
-| `onData` | `(data: Uint8Array) => void` | — | Called when terminal produces output |
-| `onResize` | `(size) => void` | — | Called when terminal is resized |
-| `onTitleChange` | `(title: string) => void` | — | Called on OSC 0/2 title change |
-| `autoFit` | `boolean` | `false` | Auto-fit to container via ResizeObserver |
-| `className` | `string` | — | CSS class for the container `(div)` |
-| `style` | `React.CSSProperties` | — | Inline styles for the container |
-| `renderer` | `'auto' \| 'webgl' \| 'canvas2d'` | `'auto'` | Renderer backend |
-| `renderMode` | `'auto' \| 'offscreen' \| 'main'` | `'auto'` | Threading mode |
-| `useWorker` | `boolean` | `true` when SAB available | Parser threading |
-
-### TerminalHandle
-
-The imperative ref exposes:
-
-| Method | Description |
-|--------|-------------|
-| `write(data)` | Write `string` or `Uint8Array` to the terminal |
-| `resize(cols, rows)` | Resize the terminal grid |
-| `focus()` | Focus the terminal for keyboard input |
-| `blur()` | Remove focus |
-| `fit()` | Fit the terminal to its container |
-
-**Implementation note**: `Terminal` uses `useRef` + `initialized` guard to handle React Strict Mode's double-mount. Callbacks (`onData`, `onResize`, `onTitleChange`) are stored in refs so they can update without recreating the `WebTerminal` instance.
+| Method | Signature | Description |
+|--------|-----------|-------------|
+| `write` | `(data: string \| Uint8Array) => void` | Send PTY output to the terminal |
+| `resize` | `(cols: number, rows: number) => void` | Resize to given dimensions |
+| `focus` | `() => void` | Focus the terminal input |
+| `blur` | `() => void` | Remove focus |
+| `fit` | `() => void` | Fit to container (requires `FitAddon`) |
 
 ## TerminalPane Component
 
-[`TerminalPane`](https://github.com/rahulpandita/react-term/blob/main/packages/react/src/TerminalPane.tsx) renders multiple `Terminal` instances in a recursive split-pane layout. All panes share the same WebGL context when using the WebGL backend, avoiding Chrome's 16-context limit.
+[`TerminalPane`](https://github.com/rahulpandita/react-term/blob/main/packages/react/src/TerminalPane.tsx) renders a recursive split-pane layout of multiple terminals sharing a single WebGL context.
+
+### PaneLayout
+
+[`PaneLayout`](https://github.com/rahulpandita/react-term/blob/main/packages/react/src/pane-layout.ts) is a recursive discriminated union:
+
+```ts
+type PaneLayout =
+  | { type: 'single'; id: string }
+  | { type: 'horizontal'; children: PaneLayout[]; sizes?: number[] }
+  | { type: 'vertical'; children: PaneLayout[]; sizes?: number[] };
+```
+
+`sizes` is an optional array of fractional weights (summing to 1) for each child. When omitted, panes are evenly sized.
+
+### Props (`TerminalPaneProps`)
+
+| Prop | Type | Description |
+|------|------|-------------|
+| `layout` | `PaneLayout` | Recursive split-pane layout tree |
+| `onData` | `(paneId: string, data: Uint8Array) => void` | Per-pane data callback |
+| `theme` | `Theme` | Shared color theme |
+| `fontSize` | `number` | Shared font size |
+| `fontFamily` | `string` | Shared font family |
+
+### Imperative Handle (`TerminalPaneHandle`)
+
+```ts
+const paneRef = useRef(TerminalPaneHandle)(null);
+
+// Retrieve a specific pane's TerminalHandle by its ID
+const term = paneRef.current?.getTerminal('left');
+term?.write(data);
+```
+
+### Two-Pane Split Example
 
 ```tsx
-import { TerminalPane, type TerminalPaneHandle, type PaneLayout, collectPaneIds } from '`@react-term/react`';
-import { useRef } from 'react';
+import { TerminalPane } from '`@react-term/react`';
+import type { PaneLayout } from '`@react-term/react`';
 
 const layout: PaneLayout = {
   type: 'horizontal',
   children: [
     { type: 'single', id: 'left' },
-    {
-      type: 'vertical',
-      children: [
-        { type: 'single', id: 'top-right' },
-        { type: 'single', id: 'bottom-right' },
-      ],
-    },
+    { type: 'single', id: 'right' },
   ],
-  sizes: [0.5, 0.5],
 };
 
 function App() {
-  const paneRef = useRef(TerminalPaneHandle)(null);
-
+  const paneRef = useRef(null);
   return (
     (TerminalPane
       ref={paneRef}
       layout={layout}
-      fontSize={14}
-      theme={{ background: '#1e1e1e' }}
-      onData={(paneId, data) =) connections[paneId].send(data)}
-      style={{ width: '100vw', height: '100vh' }}
+      onData={(id, data) =) ptys[id].write(data)}
     />
   );
 }
-
-// Access a specific pane's terminal handle
-const leftTerm = paneRef.current?.getTerminal('left');
-leftTerm?.write('hello\r\n');
-
-// Get all pane ids
-const ids = paneRef.current?.getPaneIds();
-// or from the layout directly:
-const ids2 = collectPaneIds(layout); // => ['left', 'top-right', 'bottom-right']
 ```
-
-### TerminalPaneProps
-
-| Prop | Type | Description |
-|------|------|-------------|
-| `layout` | `PaneLayout` | Recursive split-pane tree |
-| `onData` | `(paneId, data) => void` | Keyed by pane id |
-| `theme` | `Partial(Theme)` | Applied to all panes |
-| `fontSize` | `number` | Font size for all panes |
-| `fontFamily` | `string` | Font family for all panes |
-| `className` | `string` | Container CSS class |
-| `style` | `React.CSSProperties` | Container inline styles |
-
-### TerminalPaneHandle
-
-| Method | Description |
-|--------|-------------|
-| `getTerminal(paneId)` | Returns the `TerminalHandle` for a specific pane |
-| `getPaneIds()` | Returns all leaf pane IDs (depth-first order) |
-
-## PaneLayout Type
-
-[`PaneLayout`](https://github.com/rahulpandita/react-term/blob/main/packages/react/src/pane-layout.ts) is a recursive discriminated union:
-
-```ts
-export type PaneLayout =
-  | { type: 'single'; id: string }
-  | { type: 'horizontal'; children: PaneLayout[]; sizes?: number[] }
-  | { type: 'vertical';   children: PaneLayout[]; sizes?: number[] };
-```
-
-`sizes` is an array of fractional widths/heights (0–1) summing to 1. Defaults to equal distribution.
-
-`collectPaneIds(layout)` performs a depth-first traversal and returns all leaf `id` strings in order.
