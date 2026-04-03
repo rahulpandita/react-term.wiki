@@ -10,5 +10,5 @@
 - [[Accessibility|Accessibility]]
 - [[Contributing|Contributing]]
 - [[For Agents|For-Agents]]
-  - [[AGENTS.md|AGENTS-md]]
-  - [[llms.txt|llms-txt]]
+  - [[AGENTS.md|AGENTSmd]]
+  - [[llms.txt|llmstxt]]
