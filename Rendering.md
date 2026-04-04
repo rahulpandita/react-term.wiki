@@ -1,71 +1,77 @@
-react-term uses a layered rendering architecture that auto-detects the best strategy based on browser capabilities.
+react-term supports three rendering strategies, selected automatically at startup based on browser capabilities. All strategies share the same `IRenderer` interface; switching between them requires no application code changes.
 
 ## Strategy Selection
 
-The rendering strategy is determined at `WebTerminal` construction time in [`web-terminal.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/web-terminal.ts):
-
 ```mermaid
 flowchart TD
-  A["WebTerminal constructor"] --> B{SAB available?}
-  B -->|Yes| C{OffscreenCanvas\navailable?}
-  B -->|No| G["Canvas 2D\nMain Thread"]
-  C -->|Yes| D{renderMode?}
-  C -->|No| E{renderer?}
-  D -->|'offscreen' or 'auto'| F["WebGL2\nRender Worker"]
-  D -->|'main'| E
-  E -->|'webgl' or 'auto'| H["WebGL2\nMain Thread"]
-  E -->|'canvas2d'| G
+  A{SharedArrayBuffer\n+ crossOriginIsolated?}
+  B{OffscreenCanvas\n+ transferControlToOffscreen?}
+  C[Full Worker\nParser worker + Render worker\nOffscreenCanvas WebGL2]
+  D[Parser Worker\nParser worker + Main-thread WebGL2]
+  E[Main Thread\nCanvas 2D on main thread]
+  F[renderMode override]
+
+  A -- No --> E
+  A -- Yes --> B
+  B -- Yes --> C
+  B -- No --> D
+  F -- 'main' --> E
+  F -- 'offscreen' --> C
 ```
 
-| Strategy | SAB | OffscreenCanvas | Parser location | Renderer location |
-|----------|-----|-----------------|-----------------|-------------------|
-| Full Worker | ✓ | ✓ | Web Worker | Render Worker |
-| Parser Worker | ✓ | ✗ | Web Worker | Main thread |
-| Main Thread | ✗ | — | Main thread | Main thread |
+The detection logic lives in [`web-terminal.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/web-terminal.ts). Passing `renderMode: 'offscreen'` will throw if `OffscreenCanvas` is not available; `renderMode: 'main'` always uses main-thread rendering regardless of capabilities.
 
-## WebGLRenderer
+## WebGL2 Renderer
 
-[`WebGLRenderer`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/webgl-renderer.ts) is the high-performance renderer, used when WebGL2 is available.
+[`WebGLRenderer`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/webgl-renderer.ts) is the high-performance backend. Its design is inspired by Alacritty, Warp, and the xterm.js WebGL addon.
 
-**Architecture:**
+### Two Draw Calls Per Frame
 
-- **Two draw calls per frame** — backgrounds (instanced quads) followed by glyphs (instanced textured quads)
-- **Alpha-only glyph texture atlas** — glyphs are rasterized to a single-channel atlas using `Canvas 2D`. At render time, the atlas texel is multiplied by the desired foreground color via a GLSL uniform, eliminating per-glyph color texture copies
-- **Instance-based rendering** — `drawElementsInstanced` with per-cell attribute buffers (position, texture UV, color, attributes)
-- **256-color palette** — built once at initialization from the theme's 16 ANSI colors + 216 RGB cube + 24 grayscale entries
+Each frame consists of exactly two instanced draw calls:
 
-**GlyphAtlas** — manages glyph rasterization and atlas packing. Cache keys include the Unicode codepoint, bold, and italic flags. Glyphs are rendered to a 2D canvas and copied into a WebGL texture via `texSubImage2D`.
+1. **Background pass** — one quad per cell, colored by background index/RGB; handles inverse video and selection highlights
+2. **Foreground pass** — one quad per non-space glyph, reads UV coordinates from the glyph atlas and multiplies atlas alpha by the foreground color in the fragment shader
 
-## Canvas2DRenderer
+This bound is constant regardless of terminal size; a 220×50 terminal makes the same two draw calls as an 80×24 terminal.
 
-[`Canvas2DRenderer`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/renderer.ts) is the universal fallback renderer, used when WebGL2 is unavailable or when `renderer: 'canvas2d'` is specified.
+### Alpha-Only Glyph Atlas
 
-- Uses the `CanvasRenderingContext2D` API
-- Renders each dirty row by iterating cells and calling `fillText` + `fillRect`
-- Supports all SGR attributes: bold, italic, underline, strikethrough, inverse, selection highlighting
-- Runs on the main thread only (no OffscreenCanvas in this mode)
+[`GlyphAtlas`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/webgl-renderer.ts) rasterizes glyphs onto an `OffscreenCanvas` in grayscale (alpha channel only):
+
+- A cache key encodes `codepoint_bold_italic` — only three variants per character are needed
+- Color is applied per-instance in the vertex/fragment shader: `textColor * atlasAlpha`
+- The atlas grows dynamically; if full, the renderer falls back to `Canvas2DRenderer`
+- Cache lookups use a `Map(string, GlyphInfo)` with `{ u, v, w, h, pw, ph }` texture coordinates
+
+### Instance Buffers
+
+Pre-allocated `Float32Array` instance buffers hold per-cell rendering data. On each frame, only dirty rows (as reported by `CellGrid.dirtyRows`) are re-packed into the buffers before issuing draw calls.
+
+## Canvas 2D Renderer
+
+[`Canvas2DRenderer`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/renderer.ts) is the universal fallback. It:
+
+- Renders directly to a `2DRenderingContext`
+- Builds a full 256-color palette (`build256Palette()`) from the active theme at construction time
+- Skips cells where the codepoint is space or zero (background already drawn)
+- Supports all the same attribute rendering as WebGLRenderer (bold, italic, underline, strikethrough, inverse, selection highlights)
 
 ## OffscreenCanvas Render Worker
 
-When SAB and OffscreenCanvas are both available, [`RenderBridge`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/render-bridge.ts) transfers the canvas to a dedicated render worker:
+When `RenderBridge` is active (Full Worker mode), the `WebGLRenderer` runs inside a dedicated [`render-worker.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/render-worker.ts) thread:
 
-1. Main thread transfers `OffscreenCanvas` via `canvas.transferControlToOffscreen()`
-2. The render worker runs the WebGL2 render loop independently, reading dirty rows from the shared `CellGrid`
-3. The main thread sends update messages (cursor position, selection, theme changes) via `postMessage`
-4. The main thread is never blocked by rendering
+- The `OffscreenCanvas` is transferred to the worker once on init and never moved back
+- The shared `CellGrid` buffer is passed at init; dirty rows are polled in the worker's own `requestAnimationFrame` loop
+- Cursor and selection state arrive as lightweight `postMessage` updates
+- Theme, font, and resize commands are handled synchronously in the worker
 
-## SharedWebGLContext
+## SharedWebGLContext for Multi-Pane
 
-[`SharedWebGLContext`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/shared-context.ts) allows multiple terminal panes to share a single WebGL2 context, working around Chrome's 16-context-per-page limit:
+[`SharedWebGLContext`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/shared-context.ts) solves a Chrome limitation: each page can have at most 16 active WebGL contexts. `TerminalPane` with many splits would exhaust this limit quickly.
 
-- One `SharedWebGLContext` instance owns a single `(canvas)` overlay sized to cover all panes
-- Each registered pane provides a viewport rectangle (CSS pixels relative to the overlay canvas)
-- `SharedWebGLContext.render()` iterates registered panes, calling `gl.viewport` + `gl.scissor` before each pane's draw calls
-- The [[React Package|React-Package]]'s `TerminalPane` component uses this automatically
+The solution:
 
-## Performance Notes
-
-- The circular row buffer in `CellGrid` makes full-screen scrolling O(1) — no cell data is copied
-- Dirty row bits (`dirtyRows` Int32Array) ensure only changed rows are re-rendered each frame
-- The `WebGLRenderer` glyph atlas avoids re-rasterizing glyphs across frames
-- Benchmarks show react-term outperforming xterm.js by 1.6×–30.3× across all 13 E2E scenarios
+- A single `WebGL2RenderingContext` is created on a shared overlay canvas sized to the full pane container
+- Each registered terminal provides its `CellGrid`, cursor, selection, and a `viewport` rectangle (in CSS pixels)
+- On each `requestAnimationFrame`, the shared context iterates all registered terminals, sets `gl.viewport()` + `gl.scissor()` to that terminal's rectangle, and renders it
+- Any number of panes can be added without creating additional WebGL contexts

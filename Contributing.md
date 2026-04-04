@@ -1,110 +1,143 @@
-## Monorepo Setup
+## Repository Setup
 
-react-term uses [pnpm workspaces]((pnpm.io/redacted) Enable corepack (ships with Node.js 16+) and install
-corepack enable
-pnpm install
-```
-
-**Workspace packages:**
-
-| Directory | Package | Purpose |
-|-----------|---------|--------|
-| `packages/core/` | `@next_term/core` | Cell grid, VT parser, buffer management |
-| `packages/web/` | `@next_term/web` | Browser renderers, workers, addons |
-| `packages/react/` | `@next_term/react` | React components |
-| `packages/native/` | `@next_term/native` | React Native components |
-| `packages/demo/` | `@next_term/demo` | Local echo demo app (Vite) |
-| `packages/bench/` | `@next_term/bench` | Parser unit benchmarks (vitest bench) |
-| `packages/e2e-bench/` | `@next_term/e2e-bench` | E2E Playwright benchmarks vs xterm.js |
-
-## Common Commands
+react-term is a pnpm monorepo. Clone it and install dependencies:
 
 ```bash
-pnpm test          # Run all tests (vitest)
+git clone https://github.com/rahulpandita/react-term.git
+cd react-term
+pnpm install
+
+# Set up pre-commit hooks (one-time)
+git config core.hooksPath .githooks
+```
+
+## Workspace Structure
+
+All packages live under [`packages/`](https://github.com/rahulpandita/react-term/tree/main/packages):
+
+| Package | Path | Description |
+|---------|------|-------------|
+| `@next_term/core` | `packages/core/` | Cell grid, VT parser, buffer management |
+| `@next_term/web` | `packages/web/` | Canvas 2D, WebGL2, workers, addons |
+| `@next_term/react` | `packages/react/` | React Terminal and TerminalPane components |
+| `@next_term/native` | `packages/native/` | React Native NativeTerminal, Skia renderer |
+| `@next_term/bench` | `packages/bench/` | Vitest-based parser microbenchmarks |
+| `@next_term/e2e-bench` | `packages/e2e-bench/` | Playwright E2E benchmarks (vs xterm.js) |
+| `@next_term/demo` | `packages/demo/` | Local development demo app |
+
+## Common Scripts
+
+Run these from the repository root:
+
+```bash
+pnpm test          # Run all unit tests (vitest)
+pnpm test:watch    # Watch mode
 pnpm lint          # Lint all packages with Biome
-pnpm lint:fix      # Lint and auto-fix
-pnpm typecheck     # TypeScript type checking across all packages
-pnpm dev           # Start the demo app (local echo, port 5173)
-pnpm start         # Start the demo app with a PTY server
+pnpm lint:fix      # Auto-fix lint issues
+pnpm typecheck     # TypeScript type checking (tsc -b)
+pnpm build         # Build all packages
+pnpm dev           # Start demo app (local echo, no PTY)
+pnpm start         # Start demo app with PTY server
 ```
 
 ## Running Tests
 
-Tests use [vitest]((vitest.dev/redacted) with the configuration in [`vitest.config.ts`](https://github.com/rahulpandita/react-term/blob/main/vitest.config.ts) at the repo root.
+Tests use [Vitest]((vitest.dev/redacted) and are discovered by the pattern `packages/*/src/**/*.test.ts`:
 
 ```bash
-# Run all tests
 pnpm test
-
-# Run tests for a specific package
-pnpm --filter `@next_term/core` test
-pnpm --filter `@next_term/web` test
-
-# Watch mode
-pnpm test --watch
-
-# Run benchmarks
-pnpm --filter `@next_term/bench` bench
-pnpm --filter `@next_term/e2e-bench` bench
 ```
 
-Test files are colocated in `__tests__/` subdirectories within each package's `src/` directory.
+The [`vitest.config.ts`](https://github.com/rahulpandita/react-term/blob/main/vitest.config.ts) at the repo root sets up path aliases so tests can import `@next_term/core` and `@next_term/web` directly from source (no build required).
 
-## Adding Tests
+**Test layout:**
 
-1. Create a `.test.ts` file in the relevant `__tests__/` directory
-2. Import from the package's source directly (not the published package)
-3. Use vitest's `describe`, `it`, `expect` API
-4. For parser tests, construct a `BufferSet` and `VTParser`, call `parser.write(...)`, then assert on `CellGrid` state
-
-```ts
-import { describe, it, expect } from 'vitest';
-import { BufferSet, CellGrid, VTParser } from '../../src/index.js';
-
-describe('VTParser SGR', () => {
-  it('sets bold attribute', () => {
-    const grid = new CellGrid(80, 24);
-    const bufferSet = new BufferSet(grid, { cols: 80, rows: 24, scrollback: 0 });
-    const parser = new VTParser(bufferSet);
-    parser.write('\x1b[1mA');
-    // assert cell at (0,0) has bold flag
-  });
-});
+```
+packages/
+  core/src/__tests__/
+    cell-grid.test.ts         # CellGrid cell packing and dirty tracking
+    buffer.test.ts            # Buffer scroll regions and tab stops
+    parser.test.ts            # VTParser state machine
+    parser-commands.test.ts   # CSI / OSC / DCS command handling
+    parser-edge-cases.test.ts # Edge cases and malformed sequences
+    integration.test.ts       # End-to-end parse → cell grid scenarios
+    e2e.test.ts               # Full terminal emulation scenarios
+    xterm-compat.test.ts      # xterm.js compatibility
+    ghostty-compat.test.ts    # Ghostty compatibility
+    kitty-flags.test.ts       # Kitty keyboard protocol
+    ...
+  web/src/__tests__/
+    webgl-renderer.test.ts    # WebGLRenderer unit tests
+    ...
+  native/src/__tests__/
+    skia-renderer.test.ts     # SkiaRenderer render command output
+    keyboard-handler.test.ts  # KeyboardHandler VT sequence generation
+    gesture-handler.test.ts   # GestureHandler state machine
 ```
 
 ## Code Style
 
-react-term uses [Biome]((biomejs.dev/redacted) for formatting and linting, configured in [`biome.json`](https://github.com/rahulpandita/react-term/blob/main/biome.json).
+react-term uses [Biome]((biomejs.dev/redacted) for formatting and linting. The configuration is in [`biome.json`](https://github.com/rahulpandita/react-term/blob/main/biome.json) at the repo root:
 
-- TypeScript throughout — no `.js` source files
-- ES modules with explicit `.js` extensions in import paths
-- No default exports for classes/functions (named exports only)
-- Comments only where clarification is genuinely needed
-
-**Pre-commit hook** — install once with:
+| Setting | Value |
+|---------|-------|
+| Indent style | Spaces |
+| Indent width | 2 |
+| Line width | 100 |
+| Unused variables | Error |
+| Unused imports | Error |
+| Non-null assertion (`!`) | Error |
 
 ```bash
-git config core.hooksPath .githooks
+pnpm lint        # Check
+pnpm lint:fix    # Auto-fix
 ```
 
-This runs `lint-staged` before each commit, auto-fixing any Biome issues.
+A pre-commit hook (`lint-staged`) runs Biome on staged `.ts` and `.tsx` files before each commit.
+
+## Benchmarks
+
+### Parser Microbenchmarks
+
+The `@next_term/bench` package runs Vitest-based benchmarks that measure VT parser throughput across various input types (ASCII, SGR, CSI cursor motion, OSC, DCS, Kitty keyboard sequences):
+
+```bash
+pnpm --filter `@next_term/bench` bench
+```
+
+### E2E Benchmarks
+
+The `@next_term/e2e-bench` package runs Playwright browser benchmarks that compare react-term against xterm.js (and optionally Ghostty) across multiple data scenarios.
+
+```bash
+# Start dev server + WebSocket replay server, then run Playwright
+pnpm --filter `@next_term/e2e-bench` bench
+
+# Or run headed for visual inspection
+pnpm --filter `@next_term/e2e-bench` bench:headed
+```
+
+**Metrics collected per run:**
+
+| Metric | Unit | Description |
+|--------|------|-------------|
+| `frameTimeP50` | ms | Median frame-to-frame interval — measures rendering smoothness |
+| `frameTimeP99` | ms | 99th-percentile frame time — jank indicator |
+| `timeToIdleMs` | ms | Time from last data byte to render idle (includes ~100–150 ms idle detection overhead) |
+| `throughputMBps` | MB/s | Data throughput during the benchmark scenario |
+| `totalTimeMs` | ms | Total scenario wall time |
+
+A run is considered **stable** when the coefficient of variation (CV) across runs is below 10%.
+
+**Multi-pane benchmarks** test scalability with 2, 4, 8, 16, and 32 simultaneous panes, measuring throughput and main-thread responsiveness (setTimeout delay) for each configuration.
 
 ## CI Pipeline
 
-The CI workflow (`.github/workflows/ci.yml`) runs on every pull request and push to `main`:
+The GitHub Actions benchmark workflow (`.github/workflows/benchmark.yml`) runs E2E benchmarks on every PR and posts a comment with:
 
-1. `pnpm install`
-2. `pnpm typecheck`
-3. `pnpm lint`
-4. `pnpm test`
+- Throughput comparison table (react-term vs xterm.js)
+- Frame time p50/p99 tables
+- Time-to-idle table
+- Multi-pane scalability results
 
-A separate benchmark workflow (`.github/workflows/benchmark.yml`) runs parser and E2E benchmarks and posts a throughput summary table to the workflow run page.
-
-## Agentic Workflows
-
-This repository uses automated agentic workflows:
-
-- **Daily Documentation Updater** — scans merged PRs daily and opens a draft PR to update docs
-- **Agentic Wiki Writer** — generates GitHub wiki pages from source code using `.github/agentic-wiki/PAGES.md`
-- **Daily Test Improver** — discovers untested code paths and opens draft PRs with new tests
-- **Daily Feature Improver** — implements modern terminal protocol features incrementally using a test-first approach
+A benchmark run is considered passing when all scenarios are stable (CV < 10%) and react-term throughput meets or exceeds baseline.

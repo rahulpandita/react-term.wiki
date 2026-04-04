@@ -1,78 +1,67 @@
-The `@next_term/react` package provides React components that wrap `WebTerminal` from `@next_term/web`.
+The [`@next_term/react`](https://github.com/rahulpandita/react-term/tree/main/packages/react) package provides React components that wrap `WebTerminal` from `@next_term/web`.
 
-**Source:** [`packages/react/src/`](https://github.com/rahulpandita/react-term/tree/main/packages/react/src)
+## Terminal
 
-## Terminal Component
+[`Terminal`](https://github.com/rahulpandita/react-term/blob/main/packages/react/src/Terminal.tsx) is the primary React component. It creates a `WebTerminal` instance on mount, cleans it up on unmount, and handles StrictMode double-mount gracefully.
 
-[`Terminal`](https://github.com/rahulpandita/react-term/blob/main/packages/react/src/Terminal.tsx) is a `forwardRef` component that mounts a `WebTerminal` into a `(div)` container and exposes an imperative handle.
-
-### Props (`TerminalProps`)
+### Props
 
 | Prop | Type | Default | Description |
 |------|------|---------|-------------|
-| `cols` | `number` | `80` | Terminal width in columns |
-| `rows` | `number` | `24` | Terminal height in rows |
+| `cols` | `number` | `80` | Terminal columns |
+| `rows` | `number` | `24` | Terminal rows |
 | `fontSize` | `number` | `16` | Font size in px |
-| `fontFamily` | `string` | `'Courier New', monospace` | Font family stack |
-| `theme` | `Partial(Theme)` | — | Color theme overrides |
-| `scrollback` | `number` | `1000` | Scrollback line count |
-| `onData` | `(data: Uint8Array) => void` | — | Called when user generates input |
-| `onResize` | `(size: {cols, rows}) => void` | — | Called after resize |
+| `fontFamily` | `string` | Courier New | Font family string |
+| `theme` | `Partial(Theme)` | — | Partial color theme override |
+| `scrollback` | `number` | `1000` | Scrollback buffer lines |
+| `onData` | `(data: Uint8Array) => void` | — | Called when the user types |
+| `onResize` | `(size: {cols, rows}) => void` | — | Called on terminal resize |
 | `onTitleChange` | `(title: string) => void` | — | Called on OSC title change |
-| `autoFit` | `boolean` | `false` | Fit terminal to container on mount and window resize |
-| `className` | `string` | — | CSS class for the wrapper div |
-| `style` | `React.CSSProperties` | — | Inline styles for the wrapper div |
-| `renderMode` | `'auto'\|'offscreen'\|'main'` | `'auto'` | Render loop location |
+| `autoFit` | `boolean` | `false` | Fit terminal to container via ResizeObserver |
+| `className` | `string` | — | CSS class for the container div |
+| `style` | `React.CSSProperties` | — | Inline styles for the container div |
+| `renderMode` | `'auto'\|'offscreen'\|'main'` | `'auto'` | Render thread strategy |
 | `renderer` | `'auto'\|'webgl'\|'canvas2d'` | `'auto'` | Renderer backend |
-| `useWorker` | `boolean` | auto | Parse in Web Worker |
+| `useWorker` | `boolean` | auto | Enable parser Web Worker |
 
-### Imperative Handle (`TerminalHandle`)
+### TerminalHandle (imperative ref)
 
-Accessed via `ref`:
+`Terminal` accepts a `ref` of type `TerminalHandle`:
 
-```ts
-interface TerminalHandle {
-  write(data: string | Uint8Array): void;
-  resize(cols: number, rows: number): void;
-  focus(): void;
-  blur(): void;
-  fit(): void;
-}
-```
-
-### Usage Example
+| Method | Signature | Description |
+|--------|-----------|-------------|
+| `write` | `(data: string \| Uint8Array) => void` | Write data to the terminal |
+| `resize` | `(cols: number, rows: number) => void` | Resize the terminal |
+| `focus` | `() => void` | Focus the terminal input |
+| `blur` | `() => void` | Blur the terminal input |
+| `fit` | `() => void` | Fit terminal to its container |
 
 ```tsx
-import { useRef, useEffect } from 'react';
+import { useRef } from 'react';
 import { Terminal, type TerminalHandle } from '`@next_term/react`';
 
 function App() {
   const termRef = useRef(TerminalHandle)(null);
 
-  useEffect(() => {
-    const ws = new WebSocket('ws://localhost:3000');
-    ws.binaryType = 'arraybuffer';
-    ws.onmessage = (e) => termRef.current?.write(new Uint8Array(e.data));
-    return () => ws.close();
-  }, []);
+  const handleConnect = (ws: WebSocket) => {
+    ws.onmessage = (e) => termRef.current?.write(e.data);
+    termRef.current?.focus();
+  };
 
   return (
     (Terminal
       ref={termRef}
-      cols={220}
-      rows={50}
-      fontSize={14}
       autoFit
+      fontSize={14}
       onData={(data) =) ws.send(data)}
-      onTitleChange={(title) => document.title = title}
     />
   );
 }
 ```
 
-## TerminalPane Component
+## TerminalPane
 
-[`TerminalPane`](https://github.com/rahulpandita/react-term/blob/main/packages/react/src/TerminalPane.tsx) renders multiple terminal panes in a recursive split layout. All panes share a single WebGL context via `SharedWebGLContext`, bypassing Chrome's 16-context limit.
+[`TerminalPane`](https://github.com/rahulpandita/react-term/blob/main/packages/react/src/TerminalPane.tsx) renders multiple terminal instances in a recursive split-pane layout. All panes share rendering resources via a shared WebGL context.
 
 ### PaneLayout Type
 
@@ -80,66 +69,55 @@ function App() {
 type PaneLayout =
   | { type: 'single'; id: string }
   | { type: 'horizontal'; children: PaneLayout[]; sizes?: number[] }
-  | { type: 'vertical'; children: PaneLayout[]; sizes?: number[] };
+  | { type: 'vertical';   children: PaneLayout[]; sizes?: number[] };
 ```
 
-`sizes` is an array of flex-grow proportions (e.g., `[1, 2]` gives a 1:2 split). Defaults to equal sizing.
+`sizes` is an array of fractional widths/heights that must sum to `1`. If omitted, panes are divided equally.
 
-### Props (`TerminalPaneProps`)
+### TerminalPaneProps
 
 | Prop | Type | Description |
 |------|------|-------------|
 | `layout` | `PaneLayout` | Recursive layout tree |
-| `onData` | `(paneId: string, data: Uint8Array) => void` | Input callback, receives the originating pane id |
-| `theme` | `Partial(Theme)` | Shared theme for all panes |
-| `fontSize` | `number` | Shared font size |
-| `fontFamily` | `string` | Shared font family |
-| `className` | `string` | CSS class for the root container |
-| `style` | `React.CSSProperties` | Inline styles for the root container |
+| `onData` | `(paneId: string, data: Uint8Array) => void` | Per-pane input callback |
+| `theme` | `Partial(Theme)` | Theme applied to all panes |
+| `fontSize` | `number` | Font size in px (all panes) |
+| `fontFamily` | `string` | Font family (all panes) |
+| `className` / `style` | — | Container styling |
 
-### Imperative Handle (`TerminalPaneHandle`)
+### TerminalPaneHandle (imperative ref)
 
-```ts
-interface TerminalPaneHandle {
-  getTerminal(paneId: string): TerminalHandle | null;
-  getPaneIds(): string[];
-}
-```
+| Method | Signature | Description |
+|--------|-----------|-------------|
+| `getTerminal` | `(paneId: string) => TerminalHandle \| null` | Get handle for a specific pane |
+| `getPaneIds` | `() => string[]` | List all pane IDs |
 
-### 2-Pane Split Example
+### Example: 3-pane split
 
 ```tsx
-import { useRef } from 'react';
-import { TerminalPane, type TerminalPaneHandle } from '`@next_term/react`';
+import { TerminalPane, type PaneLayout } from '`@next_term/react`';
 
-const layout = {
-  type: 'horizontal' as const,
+const layout: PaneLayout = {
+  type: 'horizontal',
   children: [
-    { type: 'single' as const, id: 'left' },
-    { type: 'single' as const, id: 'right' },
+    { type: 'single', id: 'left' },
+    {
+      type: 'vertical',
+      children: [
+        { type: 'single', id: 'top-right' },
+        { type: 'single', id: 'bottom-right' },
+      ],
+    },
   ],
-  sizes: [1, 1],
+  sizes: [0.5, 0.5],
 };
 
-function SplitView() {
-  const paneRef = useRef(TerminalPaneHandle)(null);
-
-  function handleData(paneId: string, data: Uint8Array) {
-    // Route input to the appropriate PTY session
-    ptySessions[paneId]?.write(data);
-  }
-
-  function writeToPane(paneId: string, data: string) {
-    paneRef.current?.getTerminal(paneId)?.write(data);
-  }
-
+function App() {
   return (
     (TerminalPane
-      ref={paneRef}
       layout={layout}
-      onData={handleData}
-      fontSize={14}
-    /)
+      onData={(paneId, data) =) connections[paneId].send(data)}
+    />
   );
 }
 ```

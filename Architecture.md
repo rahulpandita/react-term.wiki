@@ -1,63 +1,65 @@
-react-term uses an off-main-thread architecture to keep the main thread free for React coordination and DOM events. VT parsing and optional rendering are delegated to Web Workers, communicating with the main thread through a SharedArrayBuffer cell grid.
-
-## System Overview
-
-The following diagram shows the data flow from PTY/WebSocket input through to the rendered canvas:
-
-```mermaid
-flowchart LR
-  PTY["PTY / WebSocket"] --> MT["Main Thread\nDOM events, React"]
-  MT -->|write()| WB["WorkerBridge"]
-  WB -->|postMessage| PW["Parser Worker\nVTParser + BufferSet"]
-  PW -->|writes cells| SAB["SharedArrayBuffer\nCellGrid"]
-  PW -->|dirty rows| RW["Render Worker\nWebGL2 glyph atlas"]
-  SAB -->|reads cells| RW
-  RW --> CANVAS["(canvas)\nOffscreenCanvas"]
-  MT -->|Canvas2D fallback| CANVAS
-```
+react-term is designed around an off-main-thread architecture that keeps the main thread free for DOM event handling and React coordination. Terminal data flows from a PTY or WebSocket through a parser worker, a shared memory cell grid, and into a render worker that drives the canvas — all without touching the main thread.
 
 ## Rendering Strategies
 
-react-term auto-detects the best rendering strategy at startup based on browser capability:
+react-term auto-detects the best strategy at startup:
 
-| Strategy | Requirements | Parser location | Renderer location |
-|----------|-------------|-----------------|-------------------|
-| **Full Worker** | SAB + OffscreenCanvas | Web Worker | Render Worker |
+| Strategy | Requirement | Parser | Renderer |
+|----------|-------------|--------|----------|
+| **Full Worker** | SAB + OffscreenCanvas | Web Worker | Render Worker (OffscreenCanvas) |
 | **Parser Worker** | SAB only | Web Worker | Main thread (WebGL2) |
-| **Main Thread** | None (universal fallback) | Main thread | Main thread (Canvas 2D) |
+| **Main Thread** | None | Main thread | Main thread (Canvas 2D) |
 
-The selection is performed in [`WebTerminal`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/web-terminal.ts) at construction time and is transparent to the React component layer.
+## Data Flow
+
+The following diagram shows how data moves from input to pixels:
+
+```mermaid
+flowchart LR
+  PTY[PTY / WebSocket]
+  MW[Parser Worker\nVTParser + BufferSet]
+  SAB[SharedArrayBuffer\nCellGrid + dirty bits]
+  RW[Render Worker\nWebGL2 glyph atlas]
+  CANVAS[canvas element]
+  MT[Main Thread\nDOM events · React]
+
+  PTY -->|raw bytes| MW
+  MW -->|cell writes| SAB
+  SAB -->|dirty row bits| RW
+  RW -->|draw calls| CANVAS
+  MT -->|resize · theme| MW
+  MT -->|resize · theme| RW
+```
 
 ## SharedArrayBuffer Cell Grid
 
-The [`CellGrid`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/cell-grid.ts) is the central data structure. It allocates a single `SharedArrayBuffer` (or `ArrayBuffer` fallback) containing:
+The [`CellGrid`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/cell-grid.ts) is a single `SharedArrayBuffer` divided into sections:
 
-- **Cell data** — 2 × `Uint32` per cell, packed with codepoint, color indices, and SGR attributes
-- **Dirty row bits** — `Int32Array` where each element is set when the corresponding row changes
-- **RGB color table** — 512 entries for 256-color foreground and background values
-- **Cursor data** — 4 × `Int32` for row, column, visibility, and cursor style
-- **Row offset** — 1 × `Int32` for O(1) circular-buffer scrolling
+- **Cell data** — `cols × rows × 2 × Uint32` (two 32-bit words per cell)
+- **Dirty rows** — `Int32Array[rows]`, written with `Atomics.store`, read by the render worker
+- **RGB colors** — `Uint32Array[512]` for truecolor lookups
+- **Cursor data** — `Int32Array[4]` for row, col, visible, style
+- **Row offset** — `Int32Array[1]` for O(1) circular-buffer scroll
 
-The parser worker writes directly into the shared buffer. The renderer worker reads it without copying, and uses the dirty row bits to render only changed rows.
+Each cell packs its codepoint, foreground/background indexes (or RGB flags), and attributes into two 32-bit words, avoiding heap allocation during rendering.
 
 ## Worker Lifecycle
 
-[`WorkerBridge`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/worker-bridge.ts) manages the parser worker:
+The [`WorkerBridge`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/worker-bridge.ts) manages the parser worker:
 
-- Starts the worker and transfers the SharedArrayBuffer on initialization
-- Implements **flow control** with a 500 KB high-watermark and 100 KB low-watermark to prevent unbounded memory growth when the PTY produces data faster than the parser can consume it
-- Falls back to main-thread parsing if the worker fails to start
-- Applies flush messages (cursor position, alternate buffer flag) back to the main thread after each parse batch
+1. On init, the shared buffer is transferred to the worker via `postMessage`.
+2. A watermark scheme pauses writes when pending bytes exceed **500 KB** (high watermark) and resumes below **100 KB** (low watermark).
+3. When SAB is unavailable, cell data is transferred back as a `Transferable ArrayBuffer` on each flush.
 
-[`RenderBridge`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/render-bridge.ts) manages the render worker:
+The [`RenderBridge`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/render-bridge.ts) manages the render worker:
 
-- Transfers an `OffscreenCanvas` to the render worker at startup
-- Relays cursor, selection, theme, font, and resize updates via `postMessage`
-- Handles feature detection for `OffscreenCanvas` support
+1. The `HTMLCanvasElement` is transferred to the worker via `transferControlToOffscreen()`.
+2. Cursor and selection updates are relayed with lightweight `postMessage` calls.
+3. Theme, font, and resize changes are forwarded as typed messages.
 
-## Package Structure
+## Sub-packages
 
-- **[[Core Package|Core-Package]]** (`packages/core/`) — `CellGrid`, `BufferSet`, `VTParser`, shared types
-- **[[Web Package|Web-Package]]** (`packages/web/`) — `WebTerminal`, workers, renderers, addons, `InputHandler`
-- **[[React Package|React-Package]]** (`packages/react/`) — `Terminal`, `TerminalPane` React components
-- **[[Native Package|Native-Package]]** (`packages/native/`) — `NativeTerminal`, `SkiaRenderer`, gesture/keyboard input
+- [[Core Package|Core-Package]] — cell grid, buffer, VT parser
+- [[Web Package|Web-Package]] — renderers, workers, addons
+- [[React Package|React-Package]] — React components
+- [[Native Package|Native-Package]] — React Native components

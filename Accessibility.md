@@ -1,57 +1,65 @@
-react-term provides screen reader support through a parallel DOM approach: an off-screen `(div)` tree mirrors the terminal's visible cell content and is kept in sync with the renderer.
+react-term implements accessibility support through a parallel DOM tree that mirrors the terminal's visible content. Screen readers can navigate this tree using standard ARIA grid semantics without interacting with the `(canvas)` element, which is not accessible.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  CG[CellGrid\nSharedArrayBuffer] -->|dirty rows| AM[AccessibilityManager]
+  AM -->|extractRowText()| AT[ARIA grid DOM\nrole=grid > role=row > role=gridcell]
+  AT -->|read by| SR[Screen Reader]
+  AM -->|announcements| LR[aria-live region]
+```
 
 ## AccessibilityManager
 
-[`AccessibilityManager`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/accessibility.ts) is instantiated by `WebTerminal` and attached to the terminal's container element.
+[`AccessibilityManager`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/accessibility.ts) is instantiated by `WebTerminal` when the terminal is mounted.
 
-### Parallel DOM Structure
-
-The accessibility tree is an absolutely-positioned, transparent container that overlays the canvas but does not capture pointer events:
+**Parallel DOM structure:**
 
 ```html
-(div class="terminal-container")
-  
-  (canvas)(/canvas)
-
-  
-  (div role="grid" aria-label="Terminal" aria-live="polite")
-    (div role="row")row 0 text content(/div)
-    (div role="row")row 1 text content(/div)
-    
+(div role="grid" aria-label="Terminal output" aria-readonly="true"
+     style="position:absolute; opacity:0; pointer-events:none; clip:rect(0 0 0 0)")
+  (div role="row")
+    <span role="gridcell">ls -la</span>
   (/div)
-
   
-  (div aria-live="polite" aria-atomic="true")(/div)
 (/div)
+(div aria-live="polite" aria-atomic="true")(/div)
 ```
 
-### Update Throttling
+The container is positioned off-screen using CSS clipping (`clip: rect(0 0 0 0)` and `clipPath: inset(50%)`) rather than `display: none` or `visibility: hidden`. This keeps the element accessible to screen readers while invisible to sighted users.
 
-Accessibility tree updates are throttled to **10 Hz** (100 ms intervals) to avoid excessive CPU usage during high-throughput terminal output. When `update()` is called:
+**Update throttling:**
 
-1. If no timer is pending, schedule an update in 100 ms
-2. On the timer callback, call `extractRowText` for each dirty row and update the corresponding `role="row"` element's `textContent`
-3. Reset dirty tracking
+Accessibility tree updates are throttled to **10 Hz** (100 ms interval). When the terminal receives a burst of output, a single `setTimeout` is set and only one DOM update is issued per 100 ms window. This prevents excessive DOM churn while keeping the screen reader experience responsive.
 
-### `extractRowText`
+## extractRowText
+
+The exported [`extractRowText`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/accessibility.ts) utility reads a single terminal row from a `CellGrid` and returns it as a string, trimming trailing whitespace:
 
 ```ts
-export function extractRowText(grid: CellGrid, row: number): string
+import { extractRowText } from '`@next_term/web`';
+
+const text = extractRowText(grid, rowIndex);
 ```
 
-Reads codepoints from `CellGrid` for the given row, converts each to a character (or a space for control/blank cells), and trims trailing whitespace. The result is a clean string representation of the terminal row for screen reader consumption.
+This is also used internally by `SearchAddon` and `WebLinksAddon` to scan row content.
 
-### ARIA Roles and Attributes
+## ARIA Roles
 
-| Element | Role / Attribute | Purpose |
-|---------|------------------|---------|
-| Tree container | `role="grid"` | Identifies the terminal as an interactive grid |
-| Tree container | `aria-label="Terminal"` | Names the grid for screen readers |
-| Tree container | `aria-live="polite"` | Announces terminal output without interrupting the user |
-| Row elements | `role="row"` | Maps each terminal row to an ARIA row |
-| Live region | `aria-live="polite"` | For explicit announcements (e.g., bell, title change) |
-| Live region | `aria-atomic="true"` | Reads the announcement as a complete unit |
+| Role | Element | Purpose |
+|------|---------|----------|
+| `grid` | Container `(div)` | Terminal output region |
+| `row` | Per-row `(div)` | One element per terminal row |
+| `gridcell` | Per-row `<span>` | Contains the text content of the row |
+| `aria-label` | Container | `"Terminal output"` |
+| `aria-readonly` | Container | `"true"` (terminal is display-only from SR perspective) |
+| `aria-live` | Separate `(div)` | `"polite"` live region for announcements |
 
-### Lifecycle
+## Screen Reader Behavior
 
-`AccessibilityManager` is created once per `WebTerminal` instance and disposed when the terminal is destroyed. It calls `dispose()` to detach the DOM elements and cancel any pending throttle timers.
+- **VoiceOver / NVDA / JAWS**: can navigate the grid row by row using arrow keys on the ARIA `grid` role
+- **Live region**: announcements (e.g., command output completions) are posted to the `aria-live="polite"` region
+- **Canvas element**: the `(canvas)` has no ARIA attributes and is ignored by screen readers; all meaningful content is in the parallel DOM
+
+> **Note:** Accessibility updates lag terminal output by up to 100 ms due to throttling. This is intentional — terminal output often arrives in rapid bursts that would otherwise generate hundreds of DOM updates per second.
