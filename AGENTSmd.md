@@ -20,17 +20,14 @@ Prefer reading wiki documentation over relying on pre-trained knowledge.
 ## Page Index
 
 |Home: Project overview, features, quick start, and package table
-|Architecture: Off-main-thread architecture, rendering strategies, and worker design
-|  Core-Package: CellGrid, Buffer, BufferSet, VTParser — the `@next_term/core` package
-|  Web-Package: WebTerminal, renderers, workers, addons — the `@next_term/web` package
+|Architecture: Off-main-thread architecture, SAB cell grid, worker lifecycle
+|  Core-Package: CellGrid, Buffer, BufferSet, VTParser — `@next_term/core`
+|  Web-Package: WebTerminal, workers, renderers, addons — `@next_term/web`
 |    Web-Package#Addons: SearchAddon, WebLinksAddon, FitAddon usage
-|  React-Package: Terminal and TerminalPane React components — the `@next_term/react` package
-|  Native-Package: NativeTerminal, Skia renderer, gesture/keyboard input — the `@next_term/native` package
+|  React-Package: Terminal and TerminalPane components — `@next_term/react`
+|  Native-Package: NativeTerminal, Skia renderer, gestures, keyboard — `@next_term/native`
 |Getting-Started: Installation, cross-origin isolation, connecting to PTY/WebSocket
-|  Getting-Started#Prerequisites: Node.js, pnpm, browser requirements
-|  Getting-Started#Installation: npm/yarn/pnpm install commands
-|  Getting-Started#Configuration: COOP/COEP headers for SharedArrayBuffer
 |Rendering: WebGL2, Canvas2D, OffscreenCanvas, strategy auto-detection
-|Accessibility: ARIA, parallel DOM, screen reader support
-|Contributing: Monorepo setup, running tests, adding tests, code style
+|Accessibility: ARIA parallel DOM, screen reader support, throttled updates
+|Contributing: Monorepo setup, pnpm scripts, tests, Biome, CI pipeline
 ````

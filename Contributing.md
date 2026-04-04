@@ -1,126 +1,110 @@
-react-term is a pnpm monorepo. This guide covers the development setup, workspace layout, testing, and code style.
+## Monorepo Setup
 
-## Prerequisites
-
-- **Node.js** 18 or later
-- **pnpm** 10 or later
-
-```bash
-npm install -g pnpm
-```
-
-## Setup
-
-```bash
-git clone https://github.com/rahulpandita/react-term.git
-cd react-term
+react-term uses [pnpm workspaces]((pnpm.io/redacted) Enable corepack (ships with Node.js 16+) and install
+corepack enable
 pnpm install
 ```
 
-`pnpm install` installs all workspace dependencies and sets up the git hooks (`prepare` script runs `git config core.hooksPath .githooks`).
+**Workspace packages:**
 
-## Workspace Structure
+| Directory | Package | Purpose |
+|-----------|---------|--------|
+| `packages/core/` | `@next_term/core` | Cell grid, VT parser, buffer management |
+| `packages/web/` | `@next_term/web` | Browser renderers, workers, addons |
+| `packages/react/` | `@next_term/react` | React components |
+| `packages/native/` | `@next_term/native` | React Native components |
+| `packages/demo/` | `@next_term/demo` | Local echo demo app (Vite) |
+| `packages/bench/` | `@next_term/bench` | Parser unit benchmarks (vitest bench) |
+| `packages/e2e-bench/` | `@next_term/e2e-bench` | E2E Playwright benchmarks vs xterm.js |
 
-```
-react-term/
-├── packages/
-│   ├── core/     # `@next_term/core` — CellGrid, VTParser, buffer
-│   ├── web/      # `@next_term/web` — renderers, workers, addons
-│   ├── react/    # `@next_term/react` — React components
-│   ├── native/   # `@next_term/native` — React Native components
-│   └── demo/     # `@next_term/demo` — development demo app
-├── vitest.config.ts
-├── biome.json
-├── tsconfig.base.json
-└── pnpm-workspace.yaml
-```
-
-All packages are TypeScript-only (`.ts`/`.tsx` source, compiled to ESM).
-
-## Development
-
-**Run the demo app:**
+## Common Commands
 
 ```bash
-pnpm dev          # Start demo (Vite dev server)
-pnpm start        # Start demo + PTY server
-```
-
-**Type-check all packages:**
-
-```bash
-pnpm typecheck    # runs tsc -b
-```
-
-**Build all packages:**
-
-```bash
-pnpm build        # pnpm -r build
+pnpm test          # Run all tests (vitest)
+pnpm lint          # Lint all packages with Biome
+pnpm lint:fix      # Lint and auto-fix
+pnpm typecheck     # TypeScript type checking across all packages
+pnpm dev           # Start the demo app (local echo, port 5173)
+pnpm start         # Start the demo app with a PTY server
 ```
 
 ## Running Tests
 
-Tests use [vitest]((vitest.dev/redacted) and run in a jsdom environment.
+Tests use [vitest]((vitest.dev/redacted) with the configuration in [`vitest.config.ts`](https://github.com/rahulpandita/react-term/blob/main/vitest.config.ts) at the repo root.
 
 ```bash
-pnpm test         # Run all tests once
-pnpm test:watch   # Run in watch mode
+# Run all tests
+pnpm test
+
+# Run tests for a specific package
+pnpm --filter `@next_term/core` test
+pnpm --filter `@next_term/web` test
+
+# Watch mode
+pnpm test --watch
+
+# Run benchmarks
+pnpm --filter `@next_term/bench` bench
+pnpm --filter `@next_term/e2e-bench` bench
 ```
 
-The vitest config (`vitest.config.ts`) includes all `packages/*/src/**/*.test.ts` files and sets up path aliases so `@next_term/core` and `@next_term/web` resolve to their source files directly (no build step required for tests).
-
-### Test Layout
-
-Tests live alongside source files in each package's `src/` directory:
-
-```
-packages/core/src/
-  cell-grid.ts
-  cell-grid.test.ts
-  parser/
-    index.ts
-    index.test.ts
-  buffer.ts
-  buffer.test.ts
-```
-
-Each test file tests the module in the same directory. Test files import from `@next_term/core` and `@next_term/web` using the vitest path aliases.
+Test files are colocated in `__tests__/` subdirectories within each package's `src/` directory.
 
 ## Adding Tests
 
-1. Create a `*.test.ts` file next to the module you want to test.
-2. Import the module using the `@next_term/*` alias.
-3. Use vitest's `describe`, `it`, `expect` from `vitest`.
+1. Create a `.test.ts` file in the relevant `__tests__/` directory
+2. Import from the package's source directly (not the published package)
+3. Use vitest's `describe`, `it`, `expect` API
+4. For parser tests, construct a `BufferSet` and `VTParser`, call `parser.write(...)`, then assert on `CellGrid` state
 
 ```ts
 import { describe, it, expect } from 'vitest';
-import { CellGrid } from '`@next_term/core`';
+import { BufferSet, CellGrid, VTParser } from '../../src/index.js';
 
-describe('CellGrid', () => {
-  it('initializes with correct dimensions', () => {
+describe('VTParser SGR', () => {
+  it('sets bold attribute', () => {
     const grid = new CellGrid(80, 24);
-    expect(grid.cols).toBe(80);
-    expect(grid.rows).toBe(24);
+    const bufferSet = new BufferSet(grid, { cols: 80, rows: 24, scrollback: 0 });
+    const parser = new VTParser(bufferSet);
+    parser.write('\x1b[1mA');
+    // assert cell at (0,0) has bold flag
   });
 });
 ```
 
 ## Code Style
 
-react-term uses [Biome]((biomejs.dev/redacted) for linting and formatting:
+react-term uses [Biome]((biomejs.dev/redacted) for formatting and linting, configured in [`biome.json`](https://github.com/rahulpandita/react-term/blob/main/biome.json).
+
+- TypeScript throughout — no `.js` source files
+- ES modules with explicit `.js` extensions in import paths
+- No default exports for classes/functions (named exports only)
+- Comments only where clarification is genuinely needed
+
+**Pre-commit hook** — install once with:
 
 ```bash
-pnpm lint        # Check all packages
-pnpm lint:fix    # Auto-fix issues
+git config core.hooksPath .githooks
 ```
 
-The configuration is in [`biome.json`](https://github.com/rahulpandita/react-term/blob/main/biome.json) at the repo root. Biome runs automatically on staged files via `lint-staged` (configured in `package.json`).
+This runs `lint-staged` before each commit, auto-fixing any Biome issues.
 
 ## CI Pipeline
 
-CI runs on GitHub Actions:
+The CI workflow (`.github/workflows/ci.yml`) runs on every pull request and push to `main`:
 
-- **Tests** — `pnpm test` across Node 18 and 20
-- **Type check** — `pnpm typecheck`
-- **Lint** — `pnpm lint`
-- **Benchmarks** — parser throughput and E2E benchmarks on PR and main branch pushes
+1. `pnpm install`
+2. `pnpm typecheck`
+3. `pnpm lint`
+4. `pnpm test`
+
+A separate benchmark workflow (`.github/workflows/benchmark.yml`) runs parser and E2E benchmarks and posts a throughput summary table to the workflow run page.
+
+## Agentic Workflows
+
+This repository uses automated agentic workflows:
+
+- **Daily Documentation Updater** — scans merged PRs daily and opens a draft PR to update docs
+- **Agentic Wiki Writer** — generates GitHub wiki pages from source code using `.github/agentic-wiki/PAGES.md`
+- **Daily Test Improver** — discovers untested code paths and opens draft PRs with new tests
+- **Daily Feature Improver** — implements modern terminal protocol features incrementally using a test-first approach

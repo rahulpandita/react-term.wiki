@@ -1,17 +1,25 @@
-This guide walks through installing react-term in an existing React project, configuring the required browser headers, and connecting to a PTY or WebSocket.
+This guide covers installing react-term in an existing React project, configuring cross-origin isolation, and connecting the terminal to a PTY or WebSocket.
 
 ## Prerequisites
 
 - **Node.js** 18 or later
-- **pnpm** 10+ (used for the monorepo; any package manager works for consumer projects)
-- **Browser** with SharedArrayBuffer support for full off-main-thread mode:
-  - Chrome 92+, Firefox 79+, Safari 15.2+
-  - The page must be served with **cross-origin isolation headers** (see [[Getting-Started#Configuration|Getting-Started#Configuration]])
-  - Canvas 2D fallback works in all modern browsers without these headers
+- **A React project** (Vite, Next.js, or any bundler that supports Web Workers)
+- **Cross-origin isolation** — required for `SharedArrayBuffer` and the off-main-thread architecture (see [[Getting Started#Configuration|Getting-Started#Configuration]] below)
+
+**Browser requirements for full off-main-thread mode:**
+- `SharedArrayBuffer` requires the page to be served with `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` headers
+- Without these headers, react-term automatically falls back to the main-thread Canvas 2D rendering mode — the terminal still works, but without the Worker performance benefits
+
+**For the monorepo (contributors):**
+
+```bash
+corepack enable
+pnpm install
+```
 
 ## Installation
 
-For a React (web) project, install the React and web packages:
+**React web projects:**
 
 ```bash
 # npm
@@ -24,44 +32,36 @@ yarn add `@next_term/react` `@next_term/web` `@next_term/core`
 pnpm add `@next_term/react` `@next_term/web` `@next_term/core`
 ```
 
-For a React Native project, install the native package:
+**React Native projects:**
 
 ```bash
 npm install `@next_term/native` `@next_term/core`
+# Peer dependency for the Skia renderer:
+npm install `@shopify/react-native-skia`
 ```
 
-## Basic Usage
+**Minimal usage:**
 
 ```tsx
 import { useRef } from 'react';
-import { Terminal, type TerminalHandle } from '`@next_term/react`';
+import { Terminal } from '`@next_term/react`';
 
 function App() {
-  const termRef = useRef(TerminalHandle)(null);
-
+  const termRef = useRef(null);
   return (
     (Terminal
       ref={termRef}
       autoFit
       fontSize={14}
-      fontFamily="'JetBrains Mono', monospace"
-      onData={(data) =) {
-        // Send user input to your PTY or WebSocket
-        websocket.send(data);
-      }}
+      onData={(data) =) console.log('input:', data)}
     />
   );
 }
-
-// Receive output from your PTY and write it to the terminal
-websocket.addEventListener('message', (e) => {
-  termRef.current?.write(new Uint8Array(e.data));
-});
 ```
 
 ## Configuration
 
-SharedArrayBuffer requires cross-origin isolation. Add these HTTP headers to your server:
+To enable `SharedArrayBuffer` (required for full off-main-thread performance), the page must be served with these HTTP headers:
 
 ```
 Cross-Origin-Opener-Policy: same-origin
@@ -81,6 +81,8 @@ app.use((req, res, next) => {
 **Vite (`vite.config.ts`):**
 
 ```ts
+import { defineConfig } from 'vite';
+
 export default defineConfig({
   server: {
     headers: {
@@ -96,83 +98,74 @@ export default defineConfig({
 ```js
 module.exports = {
   async headers() {
-    return [
-      {
-        source: '/(.*)',
-        headers: [
-          { key: 'Cross-Origin-Opener-Policy', value: 'same-origin' },
-          { key: 'Cross-Origin-Embedder-Policy', value: 'require-corp' },
-        ],
-      },
-    ];
+    return [{
+      source: '/(.*)',
+      headers: [
+        { key: 'Cross-Origin-Opener-Policy', value: 'same-origin' },
+        { key: 'Cross-Origin-Embedder-Policy', value: 'require-corp' },
+      ],
+    }];
   },
 };
 ```
 
-> **Note:** Without these headers, react-term falls back to main-thread Canvas 2D rendering. The terminal still works, but the VT parser and renderer run on the main thread.
-
-## Rendering Strategies
-
-react-term auto-selects the best strategy based on browser capabilities:
-
-```mermaid
-flowchart TD
-  A["Browser environment"] --> B{"SharedArrayBuffer\navailable?"}
-  B -->|Yes| C{"OffscreenCanvas\navailable?"}
-  B -->|No| F["Main Thread\nCanvas 2D"]
-  C -->|Yes| D["Full Worker\nParser + OffscreenCanvas"]
-  C -->|No| E["Parser Worker\nParser Worker + Main Thread WebGL2"]
-```
-
-| Strategy | `useWorker` | `renderMode` | Result |
-|----------|-------------|-------------|--------|
-| Full Worker | `true` | `'auto'`/`'offscreen'` | Parser + renderer both off main thread |
-| Parser Worker | `true` | `'main'` | Parser off main thread, renderer on main thread |
-| Main Thread | `false` | `'main'` | Everything on main thread (Canvas 2D) |
-
-To force a specific strategy:
-
-```tsx
-// Force Canvas 2D on main thread (max compatibility)
-(Terminal renderMode="main" renderer="canvas2d" useWorker={false} /)
-
-// Force full off-main-thread (fails if SAB/OffscreenCanvas unavailable)
-(Terminal renderMode="offscreen" useWorker={true} /)
-```
+> **Note:** These headers prevent loading cross-origin resources (iframes, scripts, images) without an explicit `crossorigin` attribute or `Cross-Origin-Resource-Policy` header on the resource. If your page loads third-party content, test carefully after enabling COEP.
 
 ## Connecting to a PTY or WebSocket
+
+The `onData` callback receives a `Uint8Array` of the user's keyboard input. Write server output to the terminal via the imperative ref:
 
 ```tsx
 import { useRef, useEffect } from 'react';
 import { Terminal, type TerminalHandle } from '`@next_term/react`';
 
-function PtyTerminal({ wsUrl }: { wsUrl: string }) {
+function SSHTerminal({ url }: { url: string }) {
   const termRef = useRef(TerminalHandle)(null);
 
   useEffect(() => {
-    const ws = new WebSocket(wsUrl);
+    const ws = new WebSocket(url);
     ws.binaryType = 'arraybuffer';
 
-    ws.addEventListener('message', (e) => {
+    ws.onmessage = (e) => {
       termRef.current?.write(new Uint8Array(e.data));
-    });
+    };
 
     return () => ws.close();
-  }, [wsUrl]);
+  }, [url]);
+
+  function handleData(data: Uint8Array) {
+    // Send keyboard input to the PTY
+    ws.send(data);
+  }
 
   return (
     (Terminal
       ref={termRef}
       autoFit
-      onData={(data) =) {
-        // data is Uint8Array of the user's keystrokes
-        ws.send(data);
-      }}
-      onResize={({ cols, rows }) => {
-        // Notify the PTY server of resize
-        ws.send(JSON.stringify({ type: 'resize', cols, rows }));
-      }}
+      fontSize={14}
+      onData={handleData}
+      onTitleChange={(t) =) (document.title = t)}
     />
   );
 }
+```
+
+## Rendering Strategy Selection
+
+react-term auto-selects the rendering strategy at startup:
+
+| Condition | Strategy | Performance |
+|-----------|----------|-------------|
+| SAB + OffscreenCanvas available | Full Worker | Best — main thread idle |
+| SAB available | Parser Worker + main-thread WebGL2 | Good |
+| Neither | Main Thread Canvas 2D | Universal fallback |
+
+To force a specific strategy, pass `renderMode` and/or `renderer` props to `Terminal`:
+
+```tsx
+// Force Canvas 2D on main thread (no workers, widest compatibility):
+(Terminal renderMode="main" renderer="canvas2d" /)
+
+// Force WebGL2 on main thread:
+(Terminal renderMode="main" renderer="webgl" /)
 ```

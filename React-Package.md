@@ -1,102 +1,80 @@
-The `@next_term/react` package provides React components that wrap `WebTerminal` for use in React applications. Source: [`packages/react/src/`](https://github.com/rahulpandita/react-term/tree/main/packages/react/src).
+The `@next_term/react` package provides React components that wrap `WebTerminal` from `@next_term/web`.
+
+**Source:** [`packages/react/src/`](https://github.com/rahulpandita/react-term/tree/main/packages/react/src)
 
 ## Terminal Component
 
-The [`Terminal`](https://github.com/rahulpandita/react-term/blob/main/packages/react/src/Terminal.tsx) component renders a single terminal emulator inside a `(div)` container. It creates and manages a `WebTerminal` instance internally.
+[`Terminal`](https://github.com/rahulpandita/react-term/blob/main/packages/react/src/Terminal.tsx) is a `forwardRef` component that mounts a `WebTerminal` into a `(div)` container and exposes an imperative handle.
 
-```tsx
-import { Terminal, type TerminalHandle } from '`@next_term/react`';
-import { useRef } from 'react';
-
-function MyTerminal() {
-  const ref = useRef(TerminalHandle)(null);
-
-  return (
-    (Terminal
-      ref={ref}
-      cols={80}
-      rows={24}
-      fontSize={14}
-      fontFamily="'JetBrains Mono', monospace"
-      autoFit
-      onData={(data) =) pty.write(data)}
-      onResize={({ cols, rows }) => pty.resize(cols, rows)}
-      onTitleChange={(title) => setTitle(title)}
-    />
-  );
-}
-
-// Write data from PTY to terminal
-pty.onData((data) => ref.current?.write(data));
-```
-
-### TerminalProps
+### Props (`TerminalProps`)
 
 | Prop | Type | Default | Description |
 |------|------|---------|-------------|
-| `cols` | `number` | `80` | Terminal columns |
-| `rows` | `number` | `24` | Terminal rows |
-| `fontSize` | `number` | `16` | Font size in pixels |
-| `fontFamily` | `string` | `'Courier New', monospace` | CSS font family |
-| `theme` | `Partial(Theme)` | `DEFAULT_THEME` | Color scheme |
-| `scrollback` | `number` | `1000` | Scrollback buffer lines |
-| `onData` | `(data: Uint8Array) => void` | — | Called when terminal produces input (keypress, paste) |
-| `onResize` | `(size: {cols, rows}) => void` | — | Called when terminal resizes |
-| `onTitleChange` | `(title: string) => void` | — | Called on OSC 0/2 title change |
+| `cols` | `number` | `80` | Terminal width in columns |
+| `rows` | `number` | `24` | Terminal height in rows |
+| `fontSize` | `number` | `16` | Font size in px |
+| `fontFamily` | `string` | `'Courier New', monospace` | Font family stack |
+| `theme` | `Partial(Theme)` | — | Color theme overrides |
+| `scrollback` | `number` | `1000` | Scrollback line count |
+| `onData` | `(data: Uint8Array) => void` | — | Called when user generates input |
+| `onResize` | `(size: {cols, rows}) => void` | — | Called after resize |
+| `onTitleChange` | `(title: string) => void` | — | Called on OSC title change |
 | `autoFit` | `boolean` | `false` | Fit terminal to container on mount and window resize |
-| `className` | `string` | — | CSS class applied to the container `(div)` |
-| `style` | `React.CSSProperties` | — | Inline styles for the container `(div)` |
-| `renderMode` | `'auto'\|'offscreen'\|'main'` | `'auto'` | Render worker strategy |
+| `className` | `string` | — | CSS class for the wrapper div |
+| `style` | `React.CSSProperties` | — | Inline styles for the wrapper div |
+| `renderMode` | `'auto'\|'offscreen'\|'main'` | `'auto'` | Render loop location |
 | `renderer` | `'auto'\|'webgl'\|'canvas2d'` | `'auto'` | Renderer backend |
-| `useWorker` | `boolean` | `true` when SAB available | Run VT parser in Web Worker |
+| `useWorker` | `boolean` | auto | Parse in Web Worker |
 
-### TerminalHandle
+### Imperative Handle (`TerminalHandle`)
 
-The imperative ref exposed via `forwardRef`:
+Accessed via `ref`:
 
-| Method | Signature | Description |
-|--------|-----------|-------------|
-| `write` | `(data: string \| Uint8Array) => void` | Write PTY data to the terminal |
-| `resize` | `(cols: number, rows: number) => void` | Resize the terminal |
-| `focus` | `() => void` | Focus the terminal input |
-| `blur` | `() => void` | Blur the terminal input |
-| `fit` | `() => void` | Fit the terminal to its container |
+```ts
+interface TerminalHandle {
+  write(data: string | Uint8Array): void;
+  resize(cols: number, rows: number): void;
+  focus(): void;
+  blur(): void;
+  fit(): void;
+}
+```
 
-## TerminalPane Component
-
-The [`TerminalPane`](https://github.com/rahulpandita/react-term/blob/main/packages/react/src/TerminalPane.tsx) component renders multiple terminals in a split-pane layout, sharing a single WebGL context across all panes.
+### Usage Example
 
 ```tsx
-import { TerminalPane, type TerminalPaneHandle } from '`@next_term/react`';
-import { useRef } from 'react';
+import { useRef, useEffect } from 'react';
+import { Terminal, type TerminalHandle } from '`@next_term/react`';
 
-function SplitTerminal() {
-  const ref = useRef(TerminalPaneHandle)(null);
+function App() {
+  const termRef = useRef(TerminalHandle)(null);
+
+  useEffect(() => {
+    const ws = new WebSocket('ws://localhost:3000');
+    ws.binaryType = 'arraybuffer';
+    ws.onmessage = (e) => termRef.current?.write(new Uint8Array(e.data));
+    return () => ws.close();
+  }, []);
 
   return (
-    (TerminalPane
-      ref={ref}
-      layout={{
-        type: 'horizontal',
-        children: [
-          { type: 'single', id: 'left' },
-          {
-            type: 'vertical',
-            children: [
-              { type: 'single', id: 'top-right' },
-              { type: 'single', id: 'bottom-right' },
-            ],
-          },
-        ],
-        sizes: [0.5, 0.5],
-      }}
-      onData={(paneId, data) =) connections[paneId].send(data)}
+    (Terminal
+      ref={termRef}
+      cols={220}
+      rows={50}
+      fontSize={14}
+      autoFit
+      onData={(data) =) ws.send(data)}
+      onTitleChange={(title) => document.title = title}
     />
   );
 }
 ```
 
-### PaneLayout
+## TerminalPane Component
+
+[`TerminalPane`](https://github.com/rahulpandita/react-term/blob/main/packages/react/src/TerminalPane.tsx) renders multiple terminal panes in a recursive split layout. All panes share a single WebGL context via `SharedWebGLContext`, bypassing Chrome's 16-context limit.
+
+### PaneLayout Type
 
 ```ts
 type PaneLayout =
@@ -105,27 +83,63 @@ type PaneLayout =
   | { type: 'vertical'; children: PaneLayout[]; sizes?: number[] };
 ```
 
-- `'single'` — a leaf pane with a unique `id`
-- `'horizontal'` — splits children left-to-right
-- `'vertical'` — splits children top-to-bottom
-- `sizes` — fractional widths/heights for each child (must sum to 1.0; defaults to equal distribution)
+`sizes` is an array of flex-grow proportions (e.g., `[1, 2]` gives a 1:2 split). Defaults to equal sizing.
 
-### TerminalPaneHandle
+### Props (`TerminalPaneProps`)
 
-| Method | Signature | Description |
-|--------|-----------|-------------|
-| `getTerminal` | `(paneId: string) => WebTerminal \| null` | Access the underlying `WebTerminal` for a specific pane |
-| `getPaneIds` | `() => string[]` | Return all leaf pane IDs in depth-first order |
+| Prop | Type | Description |
+|------|------|-------------|
+| `layout` | `PaneLayout` | Recursive layout tree |
+| `onData` | `(paneId: string, data: Uint8Array) => void` | Input callback, receives the originating pane id |
+| `theme` | `Partial(Theme)` | Shared theme for all panes |
+| `fontSize` | `number` | Shared font size |
+| `fontFamily` | `string` | Shared font family |
+| `className` | `string` | CSS class for the root container |
+| `style` | `React.CSSProperties` | Inline styles for the root container |
 
-### collectPaneIds
-
-`collectPaneIds` is a standalone helper exported from `@next_term/react` that performs a depth-first traversal of a `PaneLayout` tree and returns all leaf pane IDs:
+### Imperative Handle (`TerminalPaneHandle`)
 
 ```ts
-import { collectPaneIds } from '`@next_term/react`';
-
-const ids = collectPaneIds(layout);
-// => ['left', 'top-right', 'bottom-right']
+interface TerminalPaneHandle {
+  getTerminal(paneId: string): TerminalHandle | null;
+  getPaneIds(): string[];
+}
 ```
 
-Useful for initializing PTY connections before mounting the component.
+### 2-Pane Split Example
+
+```tsx
+import { useRef } from 'react';
+import { TerminalPane, type TerminalPaneHandle } from '`@next_term/react`';
+
+const layout = {
+  type: 'horizontal' as const,
+  children: [
+    { type: 'single' as const, id: 'left' },
+    { type: 'single' as const, id: 'right' },
+  ],
+  sizes: [1, 1],
+};
+
+function SplitView() {
+  const paneRef = useRef(TerminalPaneHandle)(null);
+
+  function handleData(paneId: string, data: Uint8Array) {
+    // Route input to the appropriate PTY session
+    ptySessions[paneId]?.write(data);
+  }
+
+  function writeToPane(paneId: string, data: string) {
+    paneRef.current?.getTerminal(paneId)?.write(data);
+  }
+
+  return (
+    (TerminalPane
+      ref={paneRef}
+      layout={layout}
+      onData={handleData}
+      fontSize={14}
+    /)
+  );
+}
+```

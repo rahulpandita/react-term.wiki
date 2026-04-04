@@ -1,8 +1,13 @@
-The `@next_term/core` package provides the foundational data structures and VT parsing logic shared across all react-term platform targets. Source: [`packages/core/src/`](https://github.com/rahulpandita/react-term/tree/main/packages/core/src).
+The `@next_term/core` package provides the foundational data structures and VT parsing logic used by all platform-specific packages. It has no browser or React Native dependencies and can run in any JavaScript environment.
+
+**Source:** [`packages/core/src/`](https://github.com/rahulpandita/react-term/tree/main/packages/core/src)
+
+## CellGrid
+
+[`CellGrid`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/cell-grid.ts) is the central cell storage. It allocates a single `SharedArrayBuffer` (or `ArrayBuffer` when `crossOriginIsolated` is not available) and exposes typed array views:
 
 ```mermaid
 classDiagram
-  direction LR
   class CellGrid {
     +cols: number
     +rows: number
@@ -10,167 +15,114 @@ classDiagram
     +dirtyRows: Int32Array
     +rgbColors: Uint32Array
     +cursorData: Int32Array
+    +rowOffsetData: Int32Array
     +isShared: boolean
     +getCodepoint(row, col)
-    +setCell(row, col, ...)
+    +setCell(row, col, cp, attrs)
     +clear()
-    +clearRow(row)
-    +copyRow(src, dst)
+    +resize(cols, rows)
   }
-  class Buffer {
-    +scrollTop: number
-    +scrollBottom: number
-    +tabStops: Set
-    +savedCursor: CursorState
-    +scrollUp(n)
-    +scrollDown(n)
-    +saveCursor()
-    +restoreCursor()
-  }
-  class BufferSet {
-    +active: Buffer
-    +alternate: Buffer
-    +scrollback: Buffer[]
-    +switchToAlternate()
-    +switchToNormal()
-  }
-  class VTParser {
-    +kittyFlags: number
-    +syncedOutput: boolean
-    +write(data)
-    +setOsc52Callback(fn)
-    +setOsc4Callback(fn)
-    +setOsc7Callback(fn)
-    +setOsc8Callback(fn)
-    +setOsc10Callback(fn)
-    +setOsc133Callback(fn)
-    +setDcsCallback(fn)
-    +setKittyFlagsCallback(fn)
-  }
-  BufferSet "1" --> "2" Buffer
-  VTParser --> BufferSet : writes cells
-  VTParser --> CellGrid : writes via BufferSet
 ```
 
-## CellGrid
+**Cell packing** — each cell occupies 2 × `Uint32`:
 
-[`CellGrid`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/cell-grid.ts) is the shared memory cell buffer. Each terminal cell occupies 2 × `Uint32` words:
+| Word | Bits | Content |
+|------|------|--------|
+| Word 0 | 0–20 | Unicode codepoint |
+| Word 0 | 21 | FG is RGB flag |
+| Word 0 | 22 | BG is RGB flag |
+| Word 0 | 23–30 | FG palette index |
+| Word 0 | 31 | Dirty bit |
+| Word 1 | 0–7 | BG palette index |
+| Word 1 | 8–15 | SGR flags (bold, italic, underline, strikethrough, underline style, inverse, wide) |
 
-**Word 0** encodes the character and foreground color:
-- Bits 0–20: Unicode codepoint
-- Bit 21: foreground color is RGB (true-color)
-- Bit 22: background color is RGB (true-color)
-- Bits 23–30: foreground palette index (when not RGB)
-- Bit 31: dirty flag
+**RGB colors** — 256-entry foreground and 256-entry background values are stored in `rgbColors` (512 total `Uint32` entries). This avoids repeated palette lookups in the render hot path.
 
-**Word 1** encodes text attributes and background:
-- Bits 0–7: background palette index
-- Bit 8: bold
-- Bit 9: italic
-- Bit 10: underline
-- Bit 11: strikethrough
-- Bits 12–13: underline style
-- Bit 14: inverse video
-- Bit 15: wide character (double-width)
-
-`CellGrid` uses a circular row buffer: the `rowOffsetData[0]` integer tracks the logical-to-physical row mapping, making full-screen scrolls O(1) without copying cell data.
-
-`CellGrid.isShared` is `true` when a `SharedArrayBuffer` was successfully allocated (cross-origin isolation is active). When `false`, an ordinary `ArrayBuffer` is used and the parser must run on the main thread.
+**Circular row buffer** — `rowOffsetData[0]` is incremented on scroll instead of copying row data, making full-screen scrolling O(1). The renderer uses `(row + offset) % rows` to find the physical row.
 
 ## Buffer and BufferSet
 
-[`Buffer`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/buffer.ts) represents one terminal screen (normal or alternate) and tracks:
+[`Buffer`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/buffer.ts) represents one terminal screen (normal or alternate) and holds:
 
-- **Scroll region** — `scrollTop` and `scrollBottom` row indices for `SU`/`SD` sequences
-- **Tab stops** — set of column positions; reset and manipulated by `HTS`/`TBC`
-- **Cursor save/restore** — `saveCursor()` / `restoreCursor()` for DECSC/DECRC
-- **Scrollback** — lines that have scrolled off the top of the visible area
+- Scroll region (top/bottom margins)
+- Tab stops
+- Cursor save/restore state (DECSC/DECRC)
+- Scrollback line storage
 
-[`BufferSet`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/buffer.ts) manages the normal and alternate screen buffers and the scrollback history. `switchToAlternate()` / `switchToNormal()` implement the `DECSET 1049` sequence used by full-screen applications such as vim and tmux.
+[`BufferSet`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/buffer.ts) owns two `Buffer` instances — the normal screen and the alternate screen — and delegates cursor operations and buffer switching to them. The active `CellGrid` is shared with the VT parser and all workers.
 
 ## VTParser
 
-[`VTParser`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/parser/index.ts) is the VT100/ANSI state machine. It processes raw bytes from the PTY and dispatches actions to update the `CellGrid` via `BufferSet`.
+[`VTParser`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/parser/index.ts) implements a VT100/ANSI state machine. It accepts raw bytes via `write(data)` and modifies the `CellGrid` and `BufferSet` in place.
 
 **Supported sequences:**
-- SGR (Select Graphic Rendition) — 16-color, 256-color, and 24-bit RGB foreground/background; bold, italic, underline, strikethrough, inverse
-- Cursor movement — CUU, CUD, CUF, CUB, CNL, CPL, CHA, CHT, CBT, VPA, VPR, HPA, HPR
-- Line/character editing — IL, DL, ICH, DCH, ECH
-- Buffer scroll — SU (scroll up), SD (scroll down)
-- Character repeat — REP
-- ESC sequences — IND, NEL, RI, HTS, RIS
-- Scroll regions, alternate buffer (DECSET 1049)
 
-### OSC Callbacks
+- **SGR** — 16/256/RGB foreground and background colors, bold, italic, underline styles, strikethrough, inverse
+- **Cursor control** — CUU/CUD/CUF/CUB/CNL/CPL/CHA/CHT/CBT/VPA/VPR/HPA/HPR
+- **Line/char editing** — IL/DL/ICH/DCH/ECH, character repeat (REP)
+- **Buffer control** — SU/SD scroll, alternate buffer (DECSET/DECRST 1049), scroll regions
+- **ESC sequences** — IND, NEL, RI, HTS, RIS, soft reset (DECSTR)
 
-`VTParser` exposes named setters for each OSC sequence:
+**OSC callbacks** — registered via setter methods on `VTParser`:
 
-| Callback | OSC | Description |
-|----------|-----|-------------|
-| `setOsc4Callback` | 4 | Color palette set/query (index 0–255) |
-| `setOsc7Callback` | 7 | Shell current working directory (`(redacted) URI) |
-| `setOsc8Callback` | 8 | Hyperlinks (open/close with URI and params) |
-| `setOsc10Callback` | 10 | Dynamic foreground color query/set |
-| `setOsc11Callback` | 11 | Dynamic background color query/set |
-| `setOsc12Callback` | 12 | Dynamic cursor color query/set |
-| `setOsc52Callback` | 52 | Clipboard read/write (base64 payload) |
-| `setOsc104Callback` | 104 | Reset indexed color palette entries |
-| `setOsc133Callback` | 133 | Shell integration / semantic prompts (FinalTerm) |
+| Method | Sequence | Use |
+|--------|----------|-----|
+| `setOsc52Callback` | OSC 52 | Clipboard read/write |
+| `setOsc4Callback` | OSC 4 | Palette color set/query |
+| `setOsc7Callback` | OSC 7 | Working directory notification |
+| `setOsc8Callback` | OSC 8 | Clickable hyperlinks |
+| `setOsc10Callback` | OSC 10 | Foreground color query/set |
+| `setOsc11Callback` | OSC 11 | Background color query/set |
+| `setOsc12Callback` | OSC 12 | Cursor color query/set |
+| `setOsc104Callback` | OSC 104 | Reset palette entries |
+| `setOsc133Callback` | OSC 133 | Shell integration (FinalTerm) |
 
-### DCS Callbacks
+**DCS callbacks:**
 
-| Callback | Description |
-|----------|-------------|
-| `setDcsCallback` | Raw DCS handler — receives `finalByte`, `params`, `intermediate`, `data` |
-| `setDcsTmuxCallback` | tmux passthrough — decoded inner sequence, re-processed through the VT state machine |
-| `setSyncOutputCallback` | DEC mode 2026 — called with `true`/`false` when synchronized output activates/deactivates |
+| Method | Use |
+|--------|-----|
+| `setDcsCallback` | General DCS handler (finalByte, params, intermediate, data) |
+| `setDcsTmuxCallback` | tmux passthrough — decodes and re-processes inner sequences |
 
-### Kitty Keyboard Protocol
+**Kitty keyboard protocol:**
 
-`kittyFlags` is a bitmask tracking active keyboard enhancement flags:
+| Method/Property | Description |
+|-----------------|-------------|
+| `kittyFlags` | Current bitmask (read-only) |
+| `setKittyFlagsCallback(fn)` | Called whenever flags change via CSI = / > / < u |
 
-| Bit | Value | Enhancement |
-|-----|-------|-------------|
-| 0 | 1 | Disambiguate escape codes |
-| 1 | 2 | Report event types (down/repeat/up) |
-| 2 | 4 | Report alternate keys |
-| 3 | 8 | Report all keys as escape codes |
-| 4 | 16 | Report associated text |
+Supported sequences: push (`CSI > flags u`), pop (`CSI < n u`), set/OR/AND/XOR (`CSI = flags ; mode u`), query (`CSI ? u`).
 
-The push/pop stack (`CSI > u` / `CSI < u`), set/OR/AND/XOR mode (`CSI = flags ; mode u`), and query (`CSI ? u`) are all supported. Stack depth is capped at 99 entries.
-
-`setKittyFlagsCallback(fn)` fires whenever the active flags change.
-
-## Exported Types
+**DEC mode 2026:**
 
 ```ts
-// From `@next_term/core`
+parser.setSyncOutputCallback((active: boolean) => {
+  if (active) renderer.stopRenderLoop();
+  else { renderer.startRenderLoop(); renderer.render(); }
+});
+```
 
+## Types
+
+Key types exported from [`packages/core/src/types.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/types.ts):
+
+```ts
 interface CursorState {
   row: number;
   col: number;
   visible: boolean;
   style: 'block' | 'underline' | 'bar';
-}
-
-interface TerminalOptions {
-  cols: number;
-  rows: number;
-  scrollback: number;
-  fontSize: number;
-  fontFamily: string;
-  theme: Theme;
+  wrapPending: boolean;
 }
 
 interface Theme {
-  background: string;
-  foreground: string;
-  cursor: string;
-  black: string; red: string; green: string; yellow: string;
-  blue: string; magenta: string; cyan: string; white: string;
-  brightBlack: string; brightRed: string; brightGreen: string; brightYellow: string;
-  brightBlue: string; brightMagenta: string; brightCyan: string; brightWhite: string;
+  foreground: string; background: string; cursor: string;
+  // ... 16 ANSI color slots
 }
 
-type DirtyState = 'none' | 'partial' | 'full';
+interface TerminalOptions {
+  cols: number; rows: number; scrollback: number; theme?: Theme;
+}
+
+enum DirtyState { NONE = 0, PARTIAL = 1, FULL = 2 }
 ```
