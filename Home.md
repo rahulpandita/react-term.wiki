@@ -2,22 +2,19 @@ react-term is a modern terminal emulator for React and React Native, built from 
 
 ## Features
 
-| Feature | Description |
-|---------|-------------|
-| Off-main-thread parsing | VT parser runs in a Web Worker; rendering on OffscreenCanvas |
-| WebGL2 renderer | Instanced rendering with an alpha-only glyph atlas; 2 draw calls per frame |
-| SharedArrayBuffer | Zero-copy cell grid shared between workers via Atomics |
-| Canvas 2D fallback | Automatic degradation when WebGL2 or SAB is unavailable |
-| React Native | Touch-first input, Skia renderer, TurboModule-ready architecture |
-| Multi-pane | Single shared WebGL context that bypasses Chrome's 16-context limit |
-| Accessibility | Parallel DOM with ARIA attributes for screen reader support |
-| Addons | Search (regex), web links, fit |
-| Full VT100/ANSI | SGR (16/256/RGB), cursor control, scroll regions, alternate buffer |
-| OSC sequences | Clipboard (52), palette (4/104), hyperlinks (8), CWD (7), dynamic colors (10/11/12), shell integration (133) |
-| DCS | Device control strings, tmux passthrough |
-| Kitty keyboard protocol | Disambiguate, event types, alternate keys, push/pop stack |
-| Bracketed paste | Injection-safe marker stripping |
-| Synchronized output | DEC mode 2026 render gating |
+- **Off-main-thread parsing** — VT parser runs in a Web Worker; rendering optionally runs in an OffscreenCanvas worker, leaving the main thread for DOM events
+- **WebGL2 renderer** — instanced rendering with an alpha-only glyph atlas; 2 draw calls per frame (backgrounds + glyphs)
+- **SharedArrayBuffer** — zero-copy cell grid shared between parser and render workers
+- **Canvas 2D fallback** — automatic degradation when WebGL2 or SharedArrayBuffer is unavailable
+- **React Native** — touch input, Skia renderer, TurboModule-ready
+- **Multi-pane** — single shared WebGL context across all panes; batched O(1) rendering bypasses Chrome's 16-context limit
+- **Accessibility** — parallel ARIA DOM with live region, screen reader support
+- **Addons** — SearchAddon (regex), WebLinksAddon (clickable URLs), FitAddon (auto-resize)
+- **Full VT100/ANSI** — SGR 16/256/RGB, cursor control, scroll regions, alternate buffer
+- **OSC sequences** — clipboard (52), palette (4/104), hyperlinks (8), CWD (7), dynamic colors (10/11/12), shell integration (133)
+- **Kitty keyboard protocol** — disambiguate, event types, alternate keys, associated text
+- **DCS** — device control strings, tmux passthrough
+- **Synchronized output** — DEC mode 2026 render gating
 
 ## Quick Start
 
@@ -42,13 +39,17 @@ function App() {
 
 ## Packages
 
-| Package | Description | Source (LoC) | Tests (LoC) |
-|---------|-------------|-------------:|------------:|
-| [`@next_term/core`](https://github.com/rahulpandita/react-term/tree/main/packages/core) | Cell grid, VT parser, buffer management | 2.7K | 6.7K |
-| [`@next_term/web`](https://github.com/rahulpandita/react-term/tree/main/packages/web) | Canvas 2D, WebGL2, workers, addons | 6.8K | 2.9K |
-| [`@next_term/react`](https://github.com/rahulpandita/react-term/tree/main/packages/react) | React component, multi-pane layout | 451 | 106 |
-| [`@next_term/native`](https://github.com/rahulpandita/react-term/tree/main/packages/native) | React Native, gesture/keyboard, Skia | 1.0K | 944 |
+| Package | Description | Source |
+|---------|-------------|--------|
+| [`@next_term/core`](https://github.com/rahulpandita/react-term/tree/main/packages/core) | Cell grid (SAB), VT parser, buffer management | [`packages/core/`](https://github.com/rahulpandita/react-term/tree/main/packages/core) |
+| [`@next_term/web`](https://github.com/rahulpandita/react-term/tree/main/packages/web) | Canvas 2D, WebGL2, Web Workers, addons | [`packages/web/`](https://github.com/rahulpandita/react-term/tree/main/packages/web) |
+| [`@next_term/react`](https://github.com/rahulpandita/react-term/tree/main/packages/react) | React components: `Terminal`, `TerminalPane` | [`packages/react/`](https://github.com/rahulpandita/react-term/tree/main/packages/react) |
+| [`@next_term/native`](https://github.com/rahulpandita/react-term/tree/main/packages/native) | React Native: touch input, Skia renderer, TurboModule | [`packages/native/`](https://github.com/rahulpandita/react-term/tree/main/packages/native) |
 
-For installation and setup, see [[Getting Started|Getting-Started]].
+## Learn More
 
-For architecture details, see [[Architecture]].
+- [[Architecture]] — off-main-thread design, SharedArrayBuffer cell grid, worker lifecycle
+- [[Getting-Started]] — installation, cross-origin isolation headers, connecting to PTY/WebSocket
+- [[Rendering]] — WebGL2, Canvas 2D, OffscreenCanvas, strategy auto-detection
+- [[Accessibility]] — ARIA parallel DOM, screen reader support
+- [[Contributing]] — monorepo setup, running tests, code style

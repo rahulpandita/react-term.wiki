@@ -1,90 +1,48 @@
-This guide walks through installing react-term into an existing React project and connecting it to a PTY or WebSocket.
+This guide covers installing react-term, configuring cross-origin isolation headers, and connecting the terminal to a PTY or WebSocket.
 
 ## Prerequisites
 
-| Requirement | Details |
-|-------------|----------|
-| Node.js | ≥ 18 recommended (for native ESM and `SharedArrayBuffer` in Node workers) |
-| Package manager | npm, yarn, or pnpm |
-| Browser | Modern Chromium, Firefox, or Safari; SharedArrayBuffer requires cross-origin isolation (see [Configuration](#configuration)) |
-| React Native | Requires `@shopify/react-native-skia` peer dependency for the native package |
+- **Node.js** 18 or later
+- **pnpm** 8 or later (for monorepo development)
+- **Browser** with cross-origin isolation enabled (required for SharedArrayBuffer and full off-main-thread mode)
 
-To work on the monorepo itself, pnpm is required:
+Cross-origin isolation is enabled by serving the page with these HTTP headers:
 
-```bash
-npm install -g pnpm
 ```
-
-## Installation
-
-For a **React web** project:
-
-```bash
-# npm
-npm install `@next_term/react` `@next_term/web`
-
-# yarn
-yarn add `@next_term/react` `@next_term/web`
-
-# pnpm
-pnpm add `@next_term/react` `@next_term/web`
-```
-
-For a **React Native** project:
-
-```bash
-pnpm add `@next_term/native` `@next_term/core`
-# Install peer dependency for Skia rendering:
-pnpm add `@shopify/react-native-skia`
-```
-
-## Minimal Usage
-
-```tsx
-import { useRef } from 'react';
-import { Terminal, type TerminalHandle } from '`@next_term/react`';
-
-export function MyTerminal() {
-  const ref = useRef(TerminalHandle)(null);
-
-  return (
-    (div style={{ width: '100%', height: '400px' }})
-      (Terminal
-        ref={ref}
-        autoFit
-        fontSize={14}
-        onData={(data) =) {
-          // Send user input to your PTY / WebSocket
-          pty.write(data);
-        }}
-      />
-    (/div)
-  );
-}
-```
-
-## Configuration
-
-SharedArrayBuffer (required for full off-main-thread mode) is only available in [cross-origin isolated]((developer.mozilla.org/redacted) contexts. You must serve your app with these HTTP response headers:
-
-```http
 Cross-Origin-Opener-Policy: same-origin
 Cross-Origin-Embedder-Policy: require-corp
 ```
 
-**Express:**
+Without these headers, react-term falls back to Canvas 2D rendering on the main thread — fully functional but without the performance benefits of the off-main-thread architecture.
 
-```js
-app.use((req, res, next) => {
-  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
-  res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
-  next();
-});
+## Installation
+
+### Web (React)
+
+```bash
+npm install `@next_term/react` `@next_term/web` `@next_term/core`
+# or
+yarn add `@next_term/react` `@next_term/web` `@next_term/core`
+# or
+pnpm add `@next_term/react` `@next_term/web` `@next_term/core`
 ```
 
-**Vite (`vite.config.ts`):**
+### React Native
+
+```bash
+npm install `@next_term/native` `@next_term/core`
+# or
+pnpm add `@next_term/native` `@next_term/core`
+```
+
+React Native also requires `react-native-skia` for the Skia renderer.
+
+## Configuration
+
+### Vite
 
 ```ts
+// vite.config.ts
 import { defineConfig } from 'vite';
 
 export default defineConfig({
@@ -97,91 +55,117 @@ export default defineConfig({
 });
 ```
 
-**Next.js (`next.config.js`):**
+### Next.js
 
 ```js
+// next.config.js
 module.exports = {
   async headers() {
-    return [{
-      source: '/(.*)',
-      headers: [
-        { key: 'Cross-Origin-Opener-Policy', value: 'same-origin' },
-        { key: 'Cross-Origin-Embedder-Policy', value: 'require-corp' },
-      ],
-    }];
+    return [
+      {
+        source: '/(.*)',
+        headers: [
+          { key: 'Cross-Origin-Opener-Policy', value: 'same-origin' },
+          { key: 'Cross-Origin-Embedder-Policy', value: 'require-corp' },
+        ],
+      },
+    ];
   },
 };
 ```
 
-Without these headers, react-term automatically falls back to the Canvas 2D main-thread renderer — everything still works, but the off-main-thread optimization is disabled.
+### Express
 
-## Rendering Strategy Selection
-
-react-term picks a rendering strategy at startup based on browser capabilities:
-
-```mermaid
-flowchart TD
-  A{SharedArrayBuffer\navailable?}
-  B{OffscreenCanvas\navailable?}
-  C[Full Worker Mode\nParser + Render workers]
-  D[Parser Worker Mode\nWebGL2 on main thread]
-  E[Main Thread Mode\nCanvas 2D fallback]
-
-  A -- Yes --> B
-  A -- No --> E
-  B -- Yes --> C
-  B -- No --> D
+```js
+app.use((req, res, next) => {
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+  res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
+  next();
+});
 ```
 
-You can override the strategy via props:
+> **Note:** Third-party iframes and cross-origin resources must serve `Cross-Origin-Resource-Policy: cross-origin` or be loaded via a CORS proxy when COEP is active.
+
+## Basic usage
 
 ```tsx
-{/* Always render on main thread (useful for debugging) */}
-(Terminal renderMode="main" renderer="canvas2d" /)
+import { useRef, useEffect } from 'react';
+import { Terminal } from '`@next_term/react`';
+import type { TerminalHandle } from '`@next_term/react`';
 
-{/* Force WebGL2 on main thread, parser in worker */}
-(Terminal renderMode="main" renderer="webgl" useWorker={true} /)
-```
-
-## Connecting to a PTY or WebSocket
-
-Use the `onData` callback to receive user input and the `write` method to push PTY output into the terminal:
-
-```tsx
-import { useEffect, useRef } from 'react';
-import { Terminal, type TerminalHandle } from '`@next_term/react`';
-
-export function PtyTerminal() {
+function App() {
   const termRef = useRef(TerminalHandle)(null);
 
   useEffect(() => {
-    const ws = new WebSocket('ws://localhost:8080');
-
-    ws.binaryType = 'arraybuffer';
-
-    ws.onopen = () => termRef.current?.focus();
-
-    ws.onmessage = (event) => {
-      // Push raw PTY bytes into the terminal
-      const data = event.data instanceof ArrayBuffer
-        ? new Uint8Array(event.data)
-        : new TextEncoder().encode(event.data);
-      termRef.current?.write(data);
-    };
-
-    return () => ws.close();
+    // Write initial data
+    termRef.current?.write('Welcome to react-term!\r\n');
   }, []);
 
   return (
-    (div style={{ width: '100vw', height: '100vh' }})
-      (Terminal
-        ref={termRef}
-        autoFit
-        onData={(data) =) ws.send(data)}
-      />
-    (/div)
+    (Terminal
+      ref={termRef}
+      autoFit
+      fontSize={14}
+      onData={(data) =) {
+        // Send user input to the PTY / WebSocket
+        console.log('user input:', data);
+      }}
+      style={{ width: '100vw', height: '100vh' }}
+    />
   );
 }
 ```
 
-The `onResize` callback gives you the new column/row count whenever the terminal is resized — send this to the PTY process via `process.stdin` or a resize control message.
+## Connecting to a PTY / WebSocket
+
+```tsx
+import { useRef, useEffect } from 'react';
+import { Terminal } from '`@next_term/react`';
+import type { TerminalHandle } from '`@next_term/react`';
+
+function PTYTerminal({ wsUrl }: { wsUrl: string }) {
+  const termRef = useRef(TerminalHandle)(null);
+
+  useEffect(() => {
+    const ws = new WebSocket(wsUrl);
+    ws.binaryType = 'arraybuffer';
+
+    ws.onmessage = (event) => {
+      // Feed PTY output into the terminal
+      termRef.current?.write(new Uint8Array(event.data));
+    };
+
+    return () => ws.close();
+  }, [wsUrl]);
+
+  return (
+    (Terminal
+      ref={termRef}
+      autoFit
+      onData={(data) =) {
+        // Send user keystrokes to the PTY
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(data);
+        }
+      }}
+      onResize={({ cols, rows }) => {
+        // Notify the PTY server of the new size
+        ws.send(JSON.stringify({ type: 'resize', cols, rows }));
+      }}
+      style={{ width: '100%', height: '100%' }}
+    />
+  );
+}
+```
+
+## Rendering strategies
+
+react-term auto-detects the best available strategy:
+
+| Strategy | When selected | Performance |
+|----------|--------------|-------------|
+| Full Worker | SAB + OffscreenCanvas available | Best — parser and renderer off main thread |
+| Parser Worker | SAB available, no OffscreenCanvas | Good — parser off main thread |
+| Main Thread | No SAB (no cross-origin isolation) | Baseline — works everywhere |
+
+See [[Rendering]] for detailed strategy configuration and the auto-detection flow.

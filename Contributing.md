@@ -1,143 +1,95 @@
-## Repository Setup
+## Monorepo setup
 
-react-term is a pnpm monorepo. Clone it and install dependencies:
+react-term uses pnpm workspaces. All packages live under `packages/`.
 
 ```bash
 git clone https://github.com/rahulpandita/react-term.git
 cd react-term
 pnpm install
-
-# Set up pre-commit hooks (one-time)
-git config core.hooksPath .githooks
 ```
 
-## Workspace Structure
-
-All packages live under [`packages/`](https://github.com/rahulpandita/react-term/tree/main/packages):
+### Workspace packages
 
 | Package | Path | Description |
 |---------|------|-------------|
 | `@next_term/core` | `packages/core/` | Cell grid, VT parser, buffer management |
-| `@next_term/web` | `packages/web/` | Canvas 2D, WebGL2, workers, addons |
-| `@next_term/react` | `packages/react/` | React Terminal and TerminalPane components |
-| `@next_term/native` | `packages/native/` | React Native NativeTerminal, Skia renderer |
-| `@next_term/bench` | `packages/bench/` | Vitest-based parser microbenchmarks |
-| `@next_term/e2e-bench` | `packages/e2e-bench/` | Playwright E2E benchmarks (vs xterm.js) |
-| `@next_term/demo` | `packages/demo/` | Local development demo app |
+| `@next_term/web` | `packages/web/` | Renderers, workers, addons |
+| `@next_term/react` | `packages/react/` | React components |
+| `@next_term/native` | `packages/native/` | React Native components |
+| `demo` | `packages/demo/` | Local development demo app |
+| `e2e-bench` | `packages/e2e-bench/` | End-to-end benchmark suite |
 
-## Common Scripts
+## Development scripts
 
-Run these from the repository root:
+Run from the repository root:
 
-```bash
-pnpm test          # Run all unit tests (vitest)
-pnpm test:watch    # Watch mode
-pnpm lint          # Lint all packages with Biome
-pnpm lint:fix      # Auto-fix lint issues
-pnpm typecheck     # TypeScript type checking (tsc -b)
-pnpm build         # Build all packages
-pnpm dev           # Start demo app (local echo, no PTY)
-pnpm start         # Start demo app with PTY server
+| Script | Command | Description |
+|--------|---------|-------------|
+| Build | `pnpm build` | Compile all packages |
+| Test | `pnpm test` | Run all unit tests with vitest |
+| Test (watch) | `pnpm test:watch` | Run tests in watch mode |
+| Dev server | `pnpm dev` | Start the demo app in development mode |
+| Lint | `pnpm lint` | Run Biome linter |
+| Lint (fix) | `pnpm lint:fix` | Run Biome with auto-fix |
+| Type check | `pnpm typecheck` | Run `tsc --noEmit` across all packages |
+| Benchmark | `pnpm bench` | Run the e2e benchmark suite |
+| Clean | `pnpm clean` | Remove build artifacts |
+
+## Running tests
+
+Tests are written with [vitest]((vitest.dev/redacted) and live alongside source files:
+
+```
+packages/core/src/__tests__/
+packages/web/src/__tests__/
+packages/react/src/__tests__/
+packages/native/src/__tests__/
 ```
 
-## Running Tests
+The vitest config at [`vitest.config.ts`](https://github.com/rahulpandita/react-term/blob/main/vitest.config.ts) includes `packages/*/src/**/*.test.ts` and resolves workspace package aliases:
 
-Tests use [Vitest]((vitest.dev/redacted) and are discovered by the pattern `packages/*/src/**/*.test.ts`:
+```ts
+// vitest.config.ts resolves:
+// `@next_term/core` → packages/core/src/index.ts
+// `@next_term/web`  → packages/web/src/index.ts
+```
+
+Run all tests:
 
 ```bash
 pnpm test
 ```
 
-The [`vitest.config.ts`](https://github.com/rahulpandita/react-term/blob/main/vitest.config.ts) at the repo root sets up path aliases so tests can import `@next_term/core` and `@next_term/web` directly from source (no build required).
-
-**Test layout:**
-
-```
-packages/
-  core/src/__tests__/
-    cell-grid.test.ts         # CellGrid cell packing and dirty tracking
-    buffer.test.ts            # Buffer scroll regions and tab stops
-    parser.test.ts            # VTParser state machine
-    parser-commands.test.ts   # CSI / OSC / DCS command handling
-    parser-edge-cases.test.ts # Edge cases and malformed sequences
-    integration.test.ts       # End-to-end parse → cell grid scenarios
-    e2e.test.ts               # Full terminal emulation scenarios
-    xterm-compat.test.ts      # xterm.js compatibility
-    ghostty-compat.test.ts    # Ghostty compatibility
-    kitty-flags.test.ts       # Kitty keyboard protocol
-    ...
-  web/src/__tests__/
-    webgl-renderer.test.ts    # WebGLRenderer unit tests
-    ...
-  native/src/__tests__/
-    skia-renderer.test.ts     # SkiaRenderer render command output
-    keyboard-handler.test.ts  # KeyboardHandler VT sequence generation
-    gesture-handler.test.ts   # GestureHandler state machine
-```
-
-## Code Style
-
-react-term uses [Biome]((biomejs.dev/redacted) for formatting and linting. The configuration is in [`biome.json`](https://github.com/rahulpandita/react-term/blob/main/biome.json) at the repo root:
-
-| Setting | Value |
-|---------|-------|
-| Indent style | Spaces |
-| Indent width | 2 |
-| Line width | 100 |
-| Unused variables | Error |
-| Unused imports | Error |
-| Non-null assertion (`!`) | Error |
+Run tests for a single package:
 
 ```bash
-pnpm lint        # Check
-pnpm lint:fix    # Auto-fix
+pnpm --filter `@next_term/web` test
 ```
 
-A pre-commit hook (`lint-staged`) runs Biome on staged `.ts` and `.tsx` files before each commit.
+## Code style
 
-## Benchmarks
+react-term uses [Biome]((biomejs.dev/redacted) for linting and formatting. The configuration is in [`biome.json`](https://github.com/rahulpandita/react-term/blob/main/biome.json) at the repository root.
 
-### Parser Microbenchmarks
+Biome runs automatically on staged files via `lint-staged` before each commit (configured in `package.json`).
 
-The `@next_term/bench` package runs Vitest-based benchmarks that measure VT parser throughput across various input types (ASCII, SGR, CSI cursor motion, OSC, DCS, Kitty keyboard sequences):
+To check and auto-fix:
 
 ```bash
-pnpm --filter `@next_term/bench` bench
+pnpm lint:fix
 ```
 
-### E2E Benchmarks
+## Adding a new test
 
-The `@next_term/e2e-bench` package runs Playwright browser benchmarks that compare react-term against xterm.js (and optionally Ghostty) across multiple data scenarios.
+1. Create a `.test.ts` file next to the source file in `packages/(pkg)/src/__tests__/`
+2. Import the module under test using the workspace alias (e.g., `import { CellGrid } from '`@next_term/core`'`)
+3. Write vitest `describe` / `it` / `expect` tests
+4. Run `pnpm test` to verify
 
-```bash
-# Start dev server + WebSocket replay server, then run Playwright
-pnpm --filter `@next_term/e2e-bench` bench
+## CI pipeline
 
-# Or run headed for visual inspection
-pnpm --filter `@next_term/e2e-bench` bench:headed
-```
+The CI pipeline (GitHub Actions) runs on every pull request:
 
-**Metrics collected per run:**
-
-| Metric | Unit | Description |
-|--------|------|-------------|
-| `frameTimeP50` | ms | Median frame-to-frame interval — measures rendering smoothness |
-| `frameTimeP99` | ms | 99th-percentile frame time — jank indicator |
-| `timeToIdleMs` | ms | Time from last data byte to render idle (includes ~100–150 ms idle detection overhead) |
-| `throughputMBps` | MB/s | Data throughput during the benchmark scenario |
-| `totalTimeMs` | ms | Total scenario wall time |
-
-A run is considered **stable** when the coefficient of variation (CV) across runs is below 10%.
-
-**Multi-pane benchmarks** test scalability with 2, 4, 8, 16, and 32 simultaneous panes, measuring throughput and main-thread responsiveness (setTimeout delay) for each configuration.
-
-## CI Pipeline
-
-The GitHub Actions benchmark workflow (`.github/workflows/benchmark.yml`) runs E2E benchmarks on every PR and posts a comment with:
-
-- Throughput comparison table (react-term vs xterm.js)
-- Frame time p50/p99 tables
-- Time-to-idle table
-- Multi-pane scalability results
-
-A benchmark run is considered passing when all scenarios are stable (CV < 10%) and react-term throughput meets or exceeds baseline.
+- `pnpm lint` — Biome linting
+- `pnpm typecheck` — TypeScript type checking
+- `pnpm test` — vitest unit tests
+- Benchmark workflow — end-to-end performance regression tests

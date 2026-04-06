@@ -1,4 +1,4 @@
-These pages provide compact documentation indexes for AI coding agents working in this repository.
+This section provides compact documentation indexes that AI coding agents can use to navigate the react-term wiki efficiently.
 
-- [[AGENTS.md|AGENTSmd]] — a ready-to-use `AGENTS.md` file for the repository root
-- [[llms.txt|llmstxt]] — a `llms.txt` sitemap for LLM discovery
+- [[AGENTS.md|AGENTS-md]] — A ready-to-use `AGENTS.md` file for the repository root, giving agents a compressed page index with direct wiki URLs
+- [[llms.txt|llms-txt]] — A ready-to-use `llms.txt` sitemap listing all wiki pages with descriptions
