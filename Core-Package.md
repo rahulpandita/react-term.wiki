@@ -1,127 +1,119 @@
-The `@next_term/core` package provides the fundamental data structures for the terminal: the SharedArrayBuffer-backed cell grid, buffer management, VT parser, and shared types. It has no browser or React dependencies and runs in any JavaScript environment including Web Workers.
+`@next_term/core` provides the foundational data structures and VT state machine shared by all rendering targets. It has no browser or React Native dependencies.
 
 Source: [`packages/core/src/`](https://github.com/rahulpandita/react-term/tree/main/packages/core/src)
 
 ## CellGrid
 
-[`packages/core/src/cell-grid.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/cell-grid.ts)
+[`CellGrid`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/cell-grid.ts) is the central terminal display buffer.
 
-`CellGrid` is the central data structure. It stores terminal cells in a flat `Uint32Array` backed by either a `SharedArrayBuffer` (when cross-origin isolation is active) or a plain `ArrayBuffer`.
+**Cell packing format** — each cell occupies two `Uint32` words (8 bytes total):
 
-**Cell packing — 2 × Uint32 per cell:**
+| Word | Bits | Content |
+|------|------|---------|
+| Word 0 | 21 bits | Unicode codepoint |
+| Word 0 | 7 bits | Attribute flags (bold, italic, underline, strikethrough, inverse, …) |
+| Word 0 | 4 bits | Color mode (default, 16-color, 256-color, 24-bit RGB) |
+| Word 1 | 12 bits each | Foreground R/G/B |
+| Word 1 | 4 bits + 12 bits | Background color index or R/G/B |
 
-| Word | Contents |
-|------|----------|
-| Word 0 | Attribute flags in bits 0–7; color index in bits 8–23; RGB flag in bit 24 |
-| Word 1 | Unicode codepoint |
+**Key APIs:**
 
-**Key properties and methods:**
+```ts
+grid.setCell(row, col, codepoint, attrs, fgColor, bgColor);
+grid.markDirty(row);
+grid.markAllDirty();
+grid.rotateUp(top, bottom);   // O(1) circular scroll
+grid.extractText(row): string;
+grid.copyRow(row): Uint32Array;
+grid.pasteRow(row, data);     // used by scrollback viewport
+grid.clearRow(row);
+```
 
-| Member | Description |
-|--------|-------------|
-| `cols`, `rows` | Grid dimensions |
-| `data` | `Uint32Array` view of the cell buffer |
-| `dirtyRows` | `Int32Array` dirty-row bitmap; non-zero means the row needs repainting |
-| `rgbColors` | Packed RGB storage for 256 foreground + 256 background true-color values |
-| `cursorData` | SAB-shared cursor position and state |
-| `isShared` | `true` when backed by `SharedArrayBuffer` |
-| `setCell(row, col, cp, attrs, colorIdx, isRGB)` | Write one cell |
-| `markDirty(row)` | Mark a logical row as modified |
-| `rotateUp(n)` | Circular-scroll `n` rows in O(1) (advances the row-offset pointer) |
-| `extractText(row)` | Read the visible text of a row as a string |
-| `normalizeSelection(sel)` | Normalize a selection range to start ≤ end order |
-
-The grid uses a **circular buffer** layout. `rotateUp` advances an internal row-offset without copying data; renderers map logical row numbers to physical buffer positions using this offset.
+When `SharedArrayBuffer` is available and cross-origin isolation is active, the grid's backing buffer is a SAB, allowing zero-copy sharing between the parser worker and render worker via `Atomics` operations.
 
 ## Buffer and BufferSet
 
-[`packages/core/src/buffer.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/buffer.ts)
+[`Buffer`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/buffer.ts) wraps a `CellGrid` with terminal state:
 
-`Buffer` wraps a `CellGrid` with scroll region, tab stops, and cursor save/restore state.
+- Cursor position, visibility, style, and wrap-pending flag
+- Scroll region (top/bottom row)
+- Tab stops
+- `saveCursor()` / `restoreCursor()` — DEC save/restore (DECSC/DECRC)
+- `scrollUp(n)` / `scrollDown(n)` — O(1) rotation within the scroll region
 
-| Method | Description |
-|--------|-------------|
-| `scrollUp(n)` / `scrollDown(n)` | Scroll content within the scroll region (O(1) via `rotateUp` or `copyWithin`) |
-| `saveCursor()` / `restoreCursor()` | Save and restore cursor position and attributes |
+`BufferSet` manages the two screen buffers:
 
-`BufferSet` manages two `Buffer` instances — normal and alternate — plus scrollback history:
+| Property | Description |
+|----------|-------------|
+| `normal` | Primary screen buffer |
+| `alternate` | Alternate screen buffer (activated by DECSET 1049) |
+| `active` | Points to the currently displayed buffer |
+| `scrollback` | Array of `Uint32Array` rows saved when lines scroll off the top |
 
-| Property / Method | Description |
-|-------------------|-------------|
-| `active` | Currently active buffer (normal or alternate) |
-| `activateAlternate()` | Switch to the alternate screen (cleared before activation) |
-| `activateNormal()` | Restore the normal screen |
-| `pushScrollback(row)` | Append a row to the scrollback ring buffer |
+`activateAlternate()` and `activateNormal()` switch between buffers, with the alternate buffer always cleared on activation.
 
 ## VTParser
 
-[`packages/core/src/parser/index.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/parser/index.ts)
+[`VTParser`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/parser/index.ts) implements a VT100/ANSI state machine with:
 
-`VTParser` implements the VT100/ANSI state machine. It writes parsed output directly into the active `Buffer`.
-
-**Supported escape sequences:**
-
-- **SGR** — 16-color, 256-color (CSI 38;5;n), and 24-bit RGB (CSI 38;2;r;g;b) fore/background
-- **Cursor control** — CUP, CUF, CUB, CUU, CUD, HVP, SCP/RCP, DECSC/DECRC
+- **SGR** (Select Graphic Rendition) — 16-color, 256-color, and 24-bit RGB via `38;2;r;g;b` and `38;5;n`
+- **Cursor control** — absolute/relative positioning, save/restore
 - **Scroll regions** — DECSTBM
 - **Alternate screen** — DECSET/DECRST 1049
-- **Synchronized output** — DEC mode 2026
-- **Kitty keyboard protocol** — disambiguation flags 1/2/4/8/16
-- **Bracketed paste** — injection-safe marker stripping
+- **DCS** — device control strings, tmux passthrough (`\ePtmux;`)
+- **Kitty keyboard protocol** — flags 1 (CSI-u disambiguation), 2 (event types), 4 (alternate shifted keys), 8 (all keys), 16 (associated text)
+- **Bracketed paste** — mode 2004
+- **Synchronized output** — DEC mode 2026 render gating
 
-**OSC callbacks:**
+**OSC sequence support:**
 
-| OSC | Description |
-|-----|-------------|
-| OSC 4 / 104 | Indexed-colour palette set / reset |
-| OSC 7 | Working-directory reporting |
-| OSC 8 | Hyperlinks |
-| OSC 10 / 11 / 12 | Dynamic fg/bg/cursor color query and set |
-| OSC 52 | Clipboard read/write |
-| OSC 133 | Shell integration (prompt / command markers) |
-
-**DCS** — device control strings with tmux passthrough support.
+| OSC | Function |
+|-----|----------|
+| 4 | Set indexed palette color |
+| 7 | Set working directory (CWD reporting) |
+| 8 | Hyperlink (open/close) |
+| 10/11/12 | Dynamic color query/set (foreground, background, cursor) |
+| 52 | Clipboard access |
+| 104 | Reset indexed palette color |
+| 133 | Shell integration markers |
 
 ## Types
 
-[`packages/core/src/types.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/types.ts)
+[`packages/core/src/types.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/types.ts) exports the public type contract:
 
-| Type | Fields |
-|------|--------|
-| `CursorState` | `row`, `col`, `visible`, `style` (`block`/`bar`/`underline`), `wrapPending` |
-| `TerminalOptions` | `cols`, `rows`, `scrollback`, `theme?` |
-| `Theme` | 20 color slots: `fg`, `bg`, `cursor`, `cursorAccent`, `selection`, plus 16 ANSI colors |
-| `SelectionRange` | `startRow`, `startCol`, `endRow`, `endCol` |
-| `DirtyState` | `NONE` / `PARTIAL` / `FULL` |
+```ts
+interface CursorState {
+  row: number;
+  col: number;
+  visible: boolean;
+  style: 'block' | 'underline' | 'bar';
+  wrapPending: boolean;
+}
 
-`DEFAULT_THEME` ships with VS Code Dark colors.
+interface Theme {
+  foreground: string;  background: string;
+  cursor: string;      cursorAccent: string;
+  selection: string;
+  black: string;       red: string;       green: string;  yellow: string;
+  blue: string;        magenta: string;   cyan: string;   white: string;
+  brightBlack: string; brightRed: string; /* ... */
+}
+
+type DirtyState = 'NONE' | 'PARTIAL' | 'FULL';
+```
+
+The default theme is VS Code Dark.
 
 ## Component Relationships
 
 ```mermaid
-classDiagram
-  VTParser --> Buffer : writes cells
-  Buffer --> CellGrid : owns
-  BufferSet --> Buffer : normal + alternate
-  BufferSet --> CellGrid : scrollback
-  class CellGrid {
-    +SharedArrayBuffer data
-    +Int32Array dirtyRows
-    +markDirty(row)
-    +rotateUp(n)
-  }
-  class Buffer {
-    +scrollUp(n)
-    +saveCursor()
-    +restoreCursor()
-  }
-  class BufferSet {
-    +active Buffer
-    +activateAlternate()
-    +activateNormal()
-  }
-  class VTParser {
-    +write(data)
-    +resize(cols, rows)
-  }
+flowchart LR
+  BS[BufferSet] --> BN[Buffer normal]
+  BS --> BA[Buffer alternate]
+  BS --> SB[scrollback: Uint32Array\[\]]
+  BN --> CG[CellGrid\nSharedArrayBuffer]
+  VTP[VTParser] --> BS
+  VTP --> OSC[OSC callbacks\n4/7/8/10-12/52/104/133]
+  VTP --> DCS[DCS / tmux]
+  VTP --> Kitty[Kitty keyboard]
 ```

@@ -1,67 +1,81 @@
-react-term uses an off-main-thread architecture to keep the browser UI responsive during high-throughput terminal output. The VT parser and (optionally) the renderer each run in dedicated Web Workers, communicating through a SharedArrayBuffer-backed cell grid.
-
-The diagram below shows the full data flow:
-
-```mermaid
-flowchart LR
-  PTY["PTY / WebSocket"]
-  subgraph Workers
-    PW["Parser Worker\n(VTParser)"]
-    RW["Render Worker\n(WebGL2 / OffscreenCanvas)"]
-  end
-  SAB["SharedArrayBuffer\nCellGrid + dirty rows"]
-  subgraph MainThread["Main Thread"]
-    MT["React / DOM events"]
-  end
-  Canvas["(canvas)"]
-  PTY -->|"Uint8Array (transferred)"| PW
-  PW -->|"writes cells + dirty bits"| SAB
-  PW -->|"FlushMessage (cursor)"| MT
-  SAB -->|"reads dirty rows"| RW
-  RW --> Canvas
-  MT -->|"input events"| PTY
-```
+react-term uses an off-main-thread architecture where the VT parser and WebGL2 renderer each run in dedicated Web Workers, leaving the main thread responsible only for DOM event handling and React coordination.
 
 ## Rendering Strategies
 
-react-term auto-selects the best rendering strategy based on browser capabilities:
+The strategy is selected at construction time based on feature availability:
 
-| Strategy | Requirements | Parser | Renderer |
-|----------|-------------|--------|----------|
-| **Full Worker** | SAB + OffscreenCanvas | Web Worker | Web Worker (WebGL2) |
-| **Parser Worker** | SAB only | Web Worker | Main thread (WebGL2 or Canvas 2D) |
-| **Main Thread** | None (universal fallback) | Main thread | Main thread (Canvas 2D) |
+```mermaid
+flowchart LR
+  A["Start"] --> B{SAB available?}
+  B -- No --> C[Main Thread\nCanvas 2D]
+  B -- Yes --> D{OffscreenCanvas\navailable?}
+  D -- No --> E[Parser Worker\n+ Main Thread WebGL2]
+  D -- Yes --> F[Full Worker\nParser + Render Worker]
+```
 
-Software renderers (SwiftShader, llvmpipe) are detected at runtime and bypass WebGL2 in favor of Canvas 2D, which is faster on software rasterizers.
+| Strategy | Condition | Parser | Renderer |
+|----------|-----------|--------|----------|
+| Full Worker | SAB + OffscreenCanvas | `parser-worker.ts` via WorkerBridge | `render-worker.ts` via RenderBridge |
+| Parser Worker | SAB only | `parser-worker.ts` via WorkerBridge | WebGL2 on main thread |
+| Main Thread | fallback | inline VTParser | Canvas 2D on main thread |
+
+## Data Flow
+
+The following diagram shows the path from incoming PTY/WebSocket data to pixels on screen in **Full Worker** mode.
+
+```mermaid
+sequenceDiagram
+  participant App as Application
+  participant MT as Main Thread\n(WebTerminal)
+  participant PW as Parser Worker\n(parser-worker.ts)
+  participant SAB as SharedArrayBuffer\n(CellGrid)
+  participant RW as Render Worker\n(render-worker.ts)
+  participant Canvas as OffscreenCanvas
+
+  App->>MT: write(data)
+  MT->>PW: postMessage(data)
+  PW->>SAB: write cells, mark dirty rows
+  PW->>MT: flush message (cursor, title)
+  MT->>RW: postMessage(update cursor)
+  RW->>SAB: read dirty rows
+  RW->>Canvas: WebGL2 draw calls
+```
 
 ## SharedArrayBuffer Cell Grid
 
-The [`CellGrid`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/cell-grid.ts) in `@next_term/core` is backed by a `SharedArrayBuffer`. Each terminal cell occupies 2 × `Uint32`: one word for attributes and color index, one for the Unicode codepoint. A separate `Int32Array` tracks dirty rows so the renderer repaints only changed content.
+The `CellGrid` in [`packages/core/src/cell-grid.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/cell-grid.ts) is the central shared data structure:
 
-When SAB is unavailable (no cross-origin isolation), the parser worker transfers a plain `ArrayBuffer` and a dirty-row bitmap back to the main thread on each flush. Only the changed rows are copied into the local grid.
+- Backed by a `SharedArrayBuffer` when cross-origin isolation is active
+- Each cell occupies **2 × Uint32** (8 bytes): one word for the Unicode codepoint and attributes, one for foreground/background RGB
+- A `Uint8Array` dirty-rows bitmap tracks which rows changed since the last render frame
+- Cursor position and visibility are stored in a separate SAB region read by both the parser and render workers
 
 ## Worker Lifecycle
 
-### Parser Worker
+### Parser Worker (`WorkerBridge`)
 
-Managed by [`WorkerBridge`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/worker-bridge.ts):
+[`WorkerBridge`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/worker-bridge.ts) manages the `parser-worker.ts` Web Worker:
 
-1. `start(cols, rows, scrollback)` — spawns the worker; sends an `init` message with the SAB reference if available
-2. `write(data)` — transfers `Uint8Array` bytes to the worker; flow control pauses when pending bytes exceed the 2 MB high-watermark and resumes below 512 KB
-3. `resize(cols, rows, scrollback)` — resets flow control and notifies the worker
-4. `dispose()` — terminates the worker and drains the write queue
+- Sends `init` with the SAB reference (or falls back to Transferable `ArrayBuffer` when SAB is unavailable)
+- Implements **flow control** with configurable high/low watermarks (2 MB / 512 KB by default) to prevent memory exhaustion when PTY output exceeds parse throughput
+- Receives `flush` messages carrying updated cursor state, title changes, and alternate-screen switches
+- Falls back to inline main-thread parsing on worker startup failure
 
-### Render Worker
+### Render Worker (`RenderBridge`)
 
-Managed by [`RenderBridge`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/render-bridge.ts):
+[`RenderBridge`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/render-bridge.ts) manages the `render-worker.ts` Web Worker:
 
-1. `start(sharedBuffer, cols, rows)` — transfers the canvas to `OffscreenCanvas` and starts the render loop in the worker
-2. `updateCursor` / `updateSelection` / `setTheme` / `setFont` — relay display state changes to the worker
-3. `resize(cols, rows, sharedBuffer)` — sends the new SAB reference after a grid resize
-4. `dispose()` — terminates the worker
+- Transfers the `HTMLCanvasElement` to the worker as an `OffscreenCanvas` via `transferControlToOffscreen()`
+- Sends lightweight messages for cursor position, selection, theme changes, font changes, and resize events
+- The render worker runs its own `requestAnimationFrame` loop at display refresh rate
+- Receives `frame` messages reporting FPS; errors are reported back via `error` messages and trigger a fallback to main-thread rendering
 
-## Multi-Pane Rendering
+### Main Thread Responsibilities
 
-For multi-pane layouts, [`SharedWebGLContext`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/shared-context.ts) routes all pane rendering through a single WebGL2 context. All panes' instance data is packed into combined vertex buffers with per-instance viewport offsets, then uploaded and drawn in a single call per pass — GL state changes are O(1) regardless of pane count. Double-buffered VBOs prevent GPU pipeline stalls between frames.
+With Full Worker mode active, the main thread only:
 
-See [[Web-Package]] for API details and [[React-Package]] for the `TerminalPane` React component.
+- Handles keyboard, mouse, and touch events via `InputHandler`
+- Manages the React component lifecycle
+- Relays cursor state changes from the parser worker to the render worker
+- Maintains the accessibility parallel DOM via `AccessibilityManager`
+- Manages the scrollback viewport and scrollbar overlay

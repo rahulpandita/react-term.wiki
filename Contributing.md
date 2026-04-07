@@ -1,14 +1,20 @@
-## Monorepo setup
+react-term is a TypeScript monorepo managed with **pnpm workspaces**. This guide covers local setup, running tests, and code style expectations.
 
-react-term uses pnpm workspaces. All packages live under `packages/`.
+## Setup
 
 ```bash
+# Clone the repository
 git clone https://github.com/rahulpandita/react-term.git
 cd react-term
+
+# Install dependencies
 pnpm install
+
+# Set up pre-commit hooks (optional)
+git config core.hooksPath .githooks
 ```
 
-### Workspace packages
+## Package Structure
 
 | Package | Path | Description |
 |---------|------|-------------|
@@ -16,80 +22,71 @@ pnpm install
 | `@next_term/web` | `packages/web/` | Renderers, workers, addons |
 | `@next_term/react` | `packages/react/` | React components |
 | `@next_term/native` | `packages/native/` | React Native components |
-| `demo` | `packages/demo/` | Local development demo app |
-| `e2e-bench` | `packages/e2e-bench/` | End-to-end benchmark suite |
+| Demo | `packages/demo/` | Local echo demo app |
+| Benchmarks | `packages/bench/` | Parser benchmarks |
+| E2E Benchmarks | `packages/e2e-bench/` | End-to-end benchmarks vs xterm.js |
 
-## Development scripts
+## Common Commands
 
-Run from the repository root:
-
-| Script | Command | Description |
-|--------|---------|-------------|
-| Build | `pnpm build` | Compile all packages |
-| Test | `pnpm test` | Run all unit tests with vitest |
-| Test (watch) | `pnpm test:watch` | Run tests in watch mode |
-| Dev server | `pnpm dev` | Start the demo app in development mode |
-| Lint | `pnpm lint` | Run Biome linter |
-| Lint (fix) | `pnpm lint:fix` | Run Biome with auto-fix |
-| Type check | `pnpm typecheck` | Run `tsc --noEmit` across all packages |
-| Benchmark | `pnpm bench` | Run the e2e benchmark suite |
-| Clean | `pnpm clean` | Remove build artifacts |
-
-## Running tests
-
-Tests are written with [vitest]((vitest.dev/redacted) and live alongside source files:
-
-```
-packages/core/src/__tests__/
-packages/web/src/__tests__/
-packages/react/src/__tests__/
-packages/native/src/__tests__/
+```bash
+pnpm test          # Run all tests (vitest)
+pnpm test:watch    # Watch mode
+pnpm dev           # Start demo (local echo)
+pnpm start         # Start demo with PTY server
+pnpm build         # Build all packages
+pnpm lint          # Lint all packages (Biome)
+pnpm lint:fix      # Auto-fix lint issues
+pnpm typecheck     # TypeScript type checking
+pnpm bench         # Parser benchmarks
 ```
 
-The vitest config at [`vitest.config.ts`](https://github.com/rahulpandita/react-term/blob/main/vitest.config.ts) includes `packages/*/src/**/*.test.ts` and resolves workspace package aliases:
+## Running Tests
+
+Tests use [vitest]((vitest.dev/redacted) with jsdom. The test configuration is in [`vitest.config.ts`](https://github.com/rahulpandita/react-term/blob/main/vitest.config.ts):
+
+```bash
+# Run all tests
+pnpm test
+
+# Run tests for a specific package
+pnpm --filter `@next_term/core` test
+pnpm --filter `@next_term/web` test
+
+# Run in watch mode
+pnpm test:watch
+```
+
+Test files follow the pattern `packages/*/src/**/*.test.ts`. Package aliases (`@next_term/core`, `@next_term/web`) are resolved to their source directories in the test environment.
+
+## Adding Tests
+
+Place new test files adjacent to the source they test:
+
+```
+packages/web/src/renderer.ts
+packages/web/src/__tests__/renderer.test.ts
+```
+
+Import from the package alias directly — the vitest config resolves these to the source:
 
 ```ts
-// vitest.config.ts resolves:
-// `@next_term/core` → packages/core/src/index.ts
-// `@next_term/web`  → packages/web/src/index.ts
+import { Canvas2DRenderer } from '`@next_term/web`';
+import { CellGrid } from '`@next_term/core`';
 ```
 
-Run all tests:
+## Code Style
+
+react-term uses [Biome]((biomejs.dev/redacted) for formatting and linting (configured in [`biome.json`](https://github.com/rahulpandita/react-term/blob/main/biome.json)):
 
 ```bash
-pnpm test
+pnpm lint        # Check
+pnpm lint:fix    # Auto-fix
 ```
 
-Run tests for a single package:
+Pre-commit hooks run `biome check --write` on staged `.ts` and `.tsx` files via `lint-staged`.
 
-```bash
-pnpm --filter `@next_term/web` test
-```
-
-## Code style
-
-react-term uses [Biome]((biomejs.dev/redacted) for linting and formatting. The configuration is in [`biome.json`](https://github.com/rahulpandita/react-term/blob/main/biome.json) at the repository root.
-
-Biome runs automatically on staged files via `lint-staged` before each commit (configured in `package.json`).
-
-To check and auto-fix:
-
-```bash
-pnpm lint:fix
-```
-
-## Adding a new test
-
-1. Create a `.test.ts` file next to the source file in `packages/(pkg)/src/__tests__/`
-2. Import the module under test using the workspace alias (e.g., `import { CellGrid } from '`@next_term/core`'`)
-3. Write vitest `describe` / `it` / `expect` tests
-4. Run `pnpm test` to verify
-
-## CI pipeline
-
-The CI pipeline (GitHub Actions) runs on every pull request:
-
-- `pnpm lint` — Biome linting
-- `pnpm typecheck` — TypeScript type checking
-- `pnpm test` — vitest unit tests
-- Benchmark workflow — end-to-end performance regression tests
+Key style expectations:
+- TypeScript strict mode is enabled across all packages
+- Prefer explicit types over inferred ones for public APIs
+- Comments should explain *why*, not *what*
+- No `console.log` in production code (use `console.warn` for degradation notices only)

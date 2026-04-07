@@ -1,197 +1,165 @@
-The `@next_term/web` package provides the browser-side terminal orchestration layer, including worker management, rendering, input handling, and accessibility. Source: [packages/web/src/](https://github.com/rahulpandita/react-term/tree/main/packages/web/src)
+`@next_term/web` is the browser rendering layer. It orchestrates workers, renderers, input handling, accessibility, and the addon system on top of `@next_term/core`.
 
-## Overview
-
-The central class is [`WebTerminal`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/web-terminal.ts), which coordinates the parser worker, render worker, input handling, and accessibility into a single cohesive API.
-
-The diagram below shows the write data flow from application code through the workers to the canvas:
-
-```mermaid
-sequenceDiagram
-    participant App
-    participant WebTerminal
-    participant WorkerBridge
-    participant ParserWorker
-    participant SAB as SharedArrayBuffer
-    participant RenderWorker
-    participant Canvas
-
-    App->>WebTerminal: write(data)
-    WebTerminal->>WorkerBridge: write(data)
-    WorkerBridge->>ParserWorker: WriteMessage (transferable)
-    ParserWorker->>SAB: Update cell grid + dirty bits
-    ParserWorker->>WorkerBridge: FlushMessage
-    WorkerBridge->>WebTerminal: onFlush(isAlternate)
-    WebTerminal->>RenderWorker: Render signal
-    RenderWorker->>SAB: Read dirty rows
-    RenderWorker->>Canvas: drawElementsInstanced (WebGL2)
-```
+Source: [`packages/web/src/`](https://github.com/rahulpandita/react-term/tree/main/packages/web/src)
 
 ## WebTerminal
 
-[`WebTerminal`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/web-terminal.ts) is the main orchestrator. It manages the terminal lifecycle and exposes the public API.
+[`WebTerminal`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/web-terminal.ts) is the main entry point. It creates and connects all subsystems.
 
-**Constructor options:**
+**Constructor options** (`WebTerminalOptions`):
 
-| Option | Type | Description |
-|--------|------|-------------|
-| `cols` | `number` | Terminal column count |
-| `rows` | `number` | Terminal row count |
-| `theme` | `Theme` | Color scheme |
-| `useWorker` | `boolean` | Enable off-main-thread parsing |
-| `renderer` | `'auto' \| 'webgl' \| 'canvas2d'` | Rendering strategy |
-| `renderMode` | `string` | Rendering mode override |
-| `sharedContext` | `SharedWebGLContext` | Shared GL context for multi-pane |
-| `paneId` | `string` | Pane identifier for shared context |
-| `onData` | `(data: string) => void` | PTY data callback |
-| `onResize` | `(cols, rows) => void` | Resize callback |
-| `onTitleChange` | `(title: string) => void` | Title change callback |
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `cols` | `number` | 80 | Terminal columns (max 500) |
+| `rows` | `number` | 24 | Terminal rows (max 500) |
+| `fontSize` | `number` | 14 | Font size in pixels |
+| `fontFamily` | `string` | `'Menlo', monospace` | Font family |
+| `fontWeight` | `number` | 400 | CSS font-weight for normal text |
+| `fontWeightBold` | `number` | 700 | CSS font-weight for bold text |
+| `theme` | `Partial(Theme)` | VS Code Dark | Color theme |
+| `scrollback` | `number` | 1000 | Scrollback buffer lines |
+| `renderer` | `'auto'\|'webgl'\|'canvas2d'` | `'auto'` | Renderer backend |
+| `renderMode` | `'auto'\|'offscreen'\|'main'` | `'auto'` | Thread mode |
+| `useWorker` | `boolean` | auto (SAB) | Run VT parser in worker |
+| `sharedContext` | `SharedWebGLContext` | — | Shared context for multi-pane |
+| `paneId` | `string` | — | Pane ID within shared context |
+| `onData` | `(data: Uint8Array) => void` | — | Callback for outbound data |
+| `onResize` | `(size) => void` | — | Callback on terminal resize |
+| `onTitleChange` | `(title: string) => void` | — | Callback on OSC title change |
 
-**Key methods:**
+**Public methods:**
 
-- `write(data)` — Send data to the parser
-- `resize(cols, rows)` — Resize the terminal grid
-- `setTheme(theme)` — Update the color scheme
-- `setFont(fontSize, fontFamily)` — Update font settings
-- `loadAddon(addon)` — Attach an addon
-- `focus()` / `blur()` — Manage focus state
-- `getCellSize()` — Returns `{ width, height }` in pixels
-- `dispose()` — Tear down the terminal and all workers
+```ts
+terminal.write(data: string | Uint8Array): void;
+terminal.resize(cols: number, rows: number): void;
+terminal.setTheme(theme: Partial(Theme)): void;
+terminal.setFont(fontSize: number, fontFamily: string,
+                 fontWeight?: number, fontWeightBold?: number): void;
+terminal.loadAddon(addon: ITerminalAddon): void;
+terminal.focus(): void;
+terminal.blur(): void;
+terminal.getCellSize(): { width: number; height: number };
+terminal.dispose(): void;
+```
 
 ## WorkerBridge
 
-[`WorkerBridge`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/worker-bridge.ts) manages the VT parser Web Worker.
+[`WorkerBridge`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/worker-bridge.ts) manages the `parser-worker.ts` Web Worker lifecycle:
 
-- Initializes the worker with a `SharedArrayBuffer` cell grid when available, or falls back to `Transferable` messages
-- Implements **flow control**: pauses writes when pending bytes exceed `HIGH_WATERMARK` (2 MB) and resumes at `LOW_WATERMARK` (512 KB)
-- Dispatches `FlushMessage` callbacks to `WebTerminal` after each parser batch
-- Handles cursor and grid sync on resize via `updateGrid` / `updateCursor`
+- Starts the worker with the SAB reference (or a Transferable `ArrayBuffer` fallback)
+- Implements **flow control** with 2 MB high-watermark and 512 KB low-watermark to prevent memory exhaustion during rapid PTY output
+- Receives `flush` messages updating cursor state, title, and alternate-screen mode on the main thread
+- Automatically falls back to inline main-thread parsing if the worker fails to start
 
 ## RenderBridge
 
-[`RenderBridge`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/render-bridge.ts) manages the OffscreenCanvas render worker.
+[`RenderBridge`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/render-bridge.ts) manages the `render-worker.ts` Web Worker:
 
-- Detects `OffscreenCanvas` support via `canUseOffscreenCanvas()`
-- Transfers canvas ownership to the worker via `start(SAB, cols, rows)`
-- Exposes `updateCursor`, `setSelection`, `setTheme`, `setFont`, `resize`, and `dispose`
+- Calls `canvas.transferControlToOffscreen()` and posts the `OffscreenCanvas` to the worker on `start()`
+- Sends lightweight update messages for cursor, selection, theme (`setTheme`), font (`setFont`), and terminal resize
+- `fontWeight` and `fontWeightBold` are forwarded to the worker on `setFont()` and included in the `init` message
+- Errors reported by the worker trigger `onError`, which causes `WebTerminal` to fall back to main-thread rendering
 
-**`RenderBridgeOptions`:**
+## Write Data Flow
 
-| Option | Type | Description |
-|--------|------|-------------|
-| `fontSize` | `number` | Font size in pixels |
-| `fontFamily` | `string` | Font family string |
-| `theme` | `Theme` | Initial color theme |
-| `dpr` | `number` | Device pixel ratio |
-| `onFps` | `(fps: number) => void` | Frame rate callback |
-| `onError` | `(err: Error) => void` | Error callback |
+```mermaid
+sequenceDiagram
+  participant WT as WebTerminal
+  participant WB as WorkerBridge
+  participant PW as parser-worker
+  participant SAB as CellGrid SAB
+  participant RB as RenderBridge
+  participant RW as render-worker
 
-## WebGLRenderer
-
-[`WebGLRenderer`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/webgl-renderer.ts) is the high-performance WebGL2 backend.
-
-### Draw Calls
-
-Every frame uses exactly two instanced draw calls via `drawElementsInstanced`:
-
-1. **Background pass** — fills cell background rectangles (6 floats per instance: `cellCol`, `cellRow`, `r`, `g`, `b`, `a`)
-2. **Foreground pass** — renders glyphs from the atlas (12 floats per instance: position, UV coords, color, glyph size)
-
-Only dirty rows tracked in the SharedArrayBuffer are processed per frame.
-
-### Glyph Atlas
-
-`GlyphAtlas` rasterizes glyphs to an `OffscreenCanvas` texture:
-
-- Cache keyed by `glyphCacheKey(codepoint, bold, italic)`
-- Starts at 512×512 and grows on demand, capped at 4096×4096
-- Uploads to GPU as an RGBA texture only when dirty
-
-### Color Parsing
-
-`hexToFloat4(color)` converts any CSS color string to `[r, g, b, a]` in 0–1 range:
-
-- **Fast path** — `#rrggbb` and `#rgb` hex strings are parsed directly with no canvas overhead. The default theme and 256-color ANSI palette use only hex values, so the fast path handles virtually all production traffic.
-- **Universal path** — All other CSS color formats are resolved through the browser's native CSS engine via a singleton 1×1 canvas. In Web Workers the canvas is an `OffscreenCanvas`; on the main thread it is a `document.createElement('canvas')`. Invalid or fully transparent colors fall back to opaque black `[0, 0, 0, 1]`.
-
-```typescript
-hexToFloat4('#ff8000')           // fast path → [1.0, 0.502, 0.0, 1.0]
-hexToFloat4('rgb(255 128 0)')    // canvas path → [1.0, 0.502, 0.0, 1.0]
-hexToFloat4('rgba(255 128 0 / 0.5)') // canvas path → [1.0, 0.502, 0.0, 0.5]
-hexToFloat4('hsl(30 100% 50%)')  // canvas path → [1.0, 0.502, 0.0, 1.0]
-hexToFloat4('rebeccapurple')     // canvas path → [0.4, 0.2, 0.6, 1.0]
-hexToFloat4('not-a-color')       // invalid → [0, 0, 0, 1.0]
+  WT->>WB: write(data)
+  WB->>PW: postMessage(data)
+  PW->>SAB: setCell() per character
+  PW->>PW: markDirty(row)
+  PW->>WT: flush {cursor, title, isAlt}
+  WT->>RB: updateCursor(cursor)
+  RB->>RW: postMessage({type:'update'})
+  RW->>SAB: read dirty rows
+  RW->>RW: WebGL2 draw calls
 ```
 
 ## Canvas2DRenderer
 
-[`Canvas2DRenderer`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/renderer.ts) is the universal fallback renderer implementing the same `IRenderer` interface as `WebGLRenderer`. It renders dirty rows via the Canvas 2D API and builds a 256-color ANSI palette on initialization.
+[`Canvas2DRenderer`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/renderer.ts) implements `IRenderer` using the 2D canvas API:
 
-## SharedWebGLContext
+- Renders only dirty rows per frame
+- Respects `fontWeight` and `fontWeightBold` for normal and bold text
+- Builds a full 256-color palette from the theme's 16 ANSI colors plus a 6×6×6 color cube and grayscale ramp
+- Tracks the previous cursor position to redraw only the affected cells on cursor movement
+- Used as the universal fallback when WebGL2 is unavailable, and also on the main thread to provide `getCellSize()` measurements when off-thread rendering is active
 
-[`SharedWebGLContext`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/shared-context.ts) enables multiple terminal panes to share a single WebGL2 context, bypassing Chrome's 16-context-per-page limit.
+## WebGLRenderer
 
-- Batches all pane instances into one buffer per frame
-- Uses `gl.scissor` to confine rendering to each pane's viewport
-- Detects software renderers (SwiftShader, LLVMpipe) via `WEBGL_debug_renderer_info` and falls back to per-pane Canvas2D automatically
+[`WebGLRenderer`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/webgl-renderer.ts) is the high-performance GPU renderer:
 
-**API:**
-
-| Method | Description |
-|--------|-------------|
-| `constructor({ fontSize, fontFamily, theme })` | Create the shared context |
-| `init()` | Initialize WebGL2, detect software renderer |
-| `getCanvas()` | Return the shared canvas element |
-| `addTerminal(id, grid, cursor)` | Register a terminal pane |
-| `setViewport(id, x, y, w, h)` | Set a pane's viewport coordinates |
-| `removeTerminal(id)` | Unregister a pane |
-| `startRenderLoop()` / `stopRenderLoop()` | Control the animation loop |
-| `syncCanvasSize(w, h)` | Sync canvas dimensions |
-| `setTheme(partial)` | Update theme for all panes |
-| `dispose()` | Release all GL resources |
+- **Two draw calls per frame**: one for background rectangles (instanced quads), one for foreground glyphs (instanced sprites)
+- **Alpha-only glyph atlas** — glyphs are rasterized at monochrome alpha into an `OffscreenCanvas`-backed texture; foreground colors are applied as a uniform multiplier at render time, so re-coloring never requires atlas rebuilds
+- **Instance data format**: `BG_INSTANCE_FLOATS = 6` (cell column, cell row, R, G, B, A) and `GLYPH_INSTANCE_FLOATS = 12` (cell column, cell row, RGBA, UV coords, glyph size)
+- **Software renderer detection**: skips WebGL2 on SwiftShader, llvmpipe, and other software rasterizers (detected via `WEBGL_debug_renderer_info`) and falls back to Canvas 2D
+- `hexToFloat4()` — fast CSS color parser: direct bit manipulation for `#rrggbb`/`#rgb` hex, native CSS engine via a 1×1 canvas for all other formats (rgb(), hsl(), oklch(), named colors); works in both main thread and Web Workers (uses `OffscreenCanvas` in workers)
 
 ## InputHandler
 
-[`InputHandler`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/input-handler.ts) processes all terminal input:
+[`InputHandler`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/input-handler.ts) handles all user input:
 
-- **Kitty keyboard protocol** (levels 1/2/4/8/16): CSI-u encoding, event types, alt-key shifted+base encoding, all-keys mode, associated text
-- **Mouse** events: click, drag, scroll
-- **Touch** gestures
-- **Paste** handling
+- **Kitty keyboard protocol** — flags 1 (CSI-u), 2 (event types), 4 (alternate shifted/base keys), 8 (all keys report), 16 (associated text)
+- **Mouse** — X10, VT200, button event tracking, SGR extended mouse
+- **Touch** — touch-to-mouse translation for mobile browsers
+- **Paste** — bracketed paste mode, injection-safe stripping of embedded markers
 
 ## AccessibilityManager
 
-[`AccessibilityManager`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/accessibility.ts) maintains a parallel DOM for screen readers:
+See [[Accessibility]] for full documentation.
 
-- Renders a visually hidden `role="grid"` element that mirrors terminal content
-- Updates at ≤10 Hz (100 ms throttle) via `schedule()` / `flush()`
-- Uses an `aria-live="polite"` live region for new output
-- The accessibility DOM is positioned absolutely with `clip-rect`, `opacity: 0`, and `pointer-events: none`
+## SharedWebGLContext
+
+[`SharedWebGLContext`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/shared-context.ts) enables rendering N terminal panes through a single WebGL2 context, bypassing Chrome's 16-context limit:
+
+- Maintains a single WebGL2 context with a shared glyph atlas
+- Each registered pane provides its `CellGrid`, `CursorState`, and a viewport rectangle
+- All pane instance data is packed into one buffer and rendered with `gl.scissor()` per pane
+- `init()` runs the same software renderer detection as `WebGLRenderer`; throws on software renderers so `TerminalPane` can fall back to per-pane Canvas 2D rendering
+- `syncCanvasSize(w, h)` resizes the overlay canvas (debounced via rAF in `TerminalPane`)
+
+```ts
+const ctx = new SharedWebGLContext({ fontSize, fontFamily, theme });
+ctx.init();
+context.addTerminal('pane-1', grid, cursor);
+context.setViewport('pane-1', x, y, width, height);
+ctx.startRenderLoop();
+// ...
+ctx.stopRenderLoop();
+ctx.dispose();
+```
 
 ## Addons
 
-Addons are loaded via `WebTerminal.loadAddon(addon)`. All three ship in the `@next_term/web` package.
+See [[Web-Package#Addons]] for SearchAddon, WebLinksAddon, and FitAddon documentation.
 
 ### SearchAddon
 
 [`SearchAddon`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/addons/search.ts) provides regex text search with highlighted matches.
 
-```typescript
+```ts
 import { SearchAddon } from '`@next_term/web`';
 
 const search = new SearchAddon();
 terminal.loadAddon(search);
 
-search.findNext('error', { regex: true, caseSensitive: false });
+search.findNext('error', { caseSensitive: false, regex: true });
 search.findPrevious('error');
-search.clearHighlights();
+search.clearDecorations();
 ```
 
 ### WebLinksAddon
 
-[`WebLinksAddon`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/addons/web-links.ts) automatically detects and highlights clickable URLs in terminal output.
+[`WebLinksAddon`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/addons/web-links.ts) automatically detects URLs in terminal output and makes them clickable.
 
-```typescript
+```ts
 import { WebLinksAddon } from '`@next_term/web`';
 
 terminal.loadAddon(new WebLinksAddon());
@@ -199,12 +167,14 @@ terminal.loadAddon(new WebLinksAddon());
 
 ### FitAddon
 
-[`FitAddon`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/addons/fit.ts) auto-sizes the terminal columns and rows to fill its container element.
+[`FitAddon`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/addons/fit.ts) resizes the terminal's column and row count to fill its container element.
 
-```typescript
+```ts
 import { FitAddon } from '`@next_term/web`';
 
 const fit = new FitAddon();
 terminal.loadAddon(fit);
-fit.fit(); // call after container resize or window resize
+fit.fit();  // call after container resize
 ```
+
+All addons implement `ITerminalAddon` and are loaded via `terminal.loadAddon(addon)`. They are automatically disposed when the terminal is disposed.

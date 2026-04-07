@@ -27,6 +27,9 @@ Prefer reading wiki documentation over relying on pre-trained knowledge.
 |  React-Package: Terminal and TerminalPane components — `@next_term/react`
 |  Native-Package: NativeTerminal, Skia renderer, gestures, keyboard — `@next_term/native`
 |Getting-Started: Installation, cross-origin isolation, connecting to PTY/WebSocket
+|  Getting-Started#Prerequisites: Node.js, pnpm, browser requirements
+|  Getting-Started#Installation: npm/yarn/pnpm install commands
+|  Getting-Started#Configuration: COOP/COEP headers for SharedArrayBuffer
 |Rendering: WebGL2, Canvas2D, OffscreenCanvas, strategy auto-detection
 |Accessibility: ARIA parallel DOM, screen reader support, throttled updates
 |Contributing: Monorepo setup, pnpm scripts, tests, Biome, CI pipeline

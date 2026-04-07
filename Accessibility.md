@@ -1,50 +1,51 @@
-react-term maintains a parallel DOM alongside the visible canvas to support screen readers and assistive technologies.
+react-term maintains a parallel DOM alongside the canvas that exposes terminal content to screen readers and assistive technologies via ARIA.
 
 Source: [`packages/web/src/accessibility.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/accessibility.ts)
 
 ## AccessibilityManager
 
-`AccessibilityManager` builds and maintains an invisible DOM tree that mirrors the terminal's visible content. Screen readers interact with this DOM rather than the canvas.
+`AccessibilityManager` constructs and updates a hidden DOM tree that mirrors the terminal's visible rows.
 
-### DOM structure
+### Structure
 
-The accessibility tree is a `(div role="grid")` positioned over the canvas with CSS properties that hide it visually while keeping it available to assistive technology:
-
-```css
-position: absolute;
-clip: rect(0, 0, 0, 0);
-width: 1px;
-height: 1px;
-overflow: hidden;
-opacity: 0;
-pointer-events: none;
+```
+(div role="grid" aria-label="Terminal" class="a11y-terminal")
+  (div role="row")  
+    <span role="gridcell">row text content</span>
+  (/div)
+  ...
+  (div role="log" aria-live="polite" /)  
+(/div)
 ```
 
-Each row is a child element with `role="row"` containing `role="gridcell"` elements. An `aria-live` region announces new terminal output to screen readers.
+The container is absolutely positioned off-screen with `clip`, `opacity: 0`, and `pointer-events: none`, making it invisible but accessible to screen readers.
 
 ### Update throttling
 
-The accessibility DOM is updated at most every 100 ms (10 Hz). This prevents excessive DOM churn during high-throughput terminal output (e.g., `cat` of a large file) while still keeping the screen reader content reasonably current.
+Row updates are batched and flushed at **10 Hz** (every 100 ms) to avoid overwhelming screen readers with rapid terminal output:
 
-The update cycle:
-1. `schedule()` — set a 100 ms timer if not already pending
-2. `flush()` — read dirty rows from the `CellGrid` using `extractRowText`, update the corresponding DOM row elements, announce changes via the `aria-live` region
+- `schedule()` marks that a flush is needed
+- `flush()` rebuilds the text content of changed rows using `extractRowText(grid, row)`
+- New output lines are also posted to the `aria-live` region with `role="log"` so screen readers announce them
 
-### extractRowText
+### Row text extraction
 
-The `extractRowText(grid, row)` utility reads the cell codepoints for a given row from the `CellGrid` and joins them into a plain string, which is used as the text content of the corresponding accessibility DOM row.
+`extractRowText(grid, row)` reads the Unicode codepoints from a `CellGrid` row and returns a string, collapsing null-width cells and trimming trailing whitespace.
 
-## ARIA attributes
+### Lifecycle
 
-| Element | Role | Attribute | Value |
-|---------|------|-----------|-------|
-| Container | `grid` | `aria-label` | Terminal |
-| Row | `row` | `aria-rowindex` | 1-based row number |
-| Cell | `gridcell` | — | Row text content |
-| Live region | — | `aria-live` | `polite` |
+```ts
+const a11y = new AccessibilityManager(container, grid, cols, rows);
 
-## Screen reader support
+// Call when terminal content changes:
+a11y.schedule();
 
-The parallel ARIA DOM approach allows screen readers to navigate the terminal grid using standard table/grid navigation commands. The live region announces new output automatically when new content is written and the 100 ms debounce window expires.
+// Teardown:
+a11y.dispose();
+```
 
-> **Note:** Screen reader support is best-effort. Terminal applications that frequently overwrite lines (e.g., progress bars, interactive TUIs) may produce noisy announcements. Consider disabling the live region for applications where this is disruptive.
+`AccessibilityManager` is created by `WebTerminal` on construction and disposed automatically when `WebTerminal.dispose()` is called.
+
+## Browser Support
+
+Any browser that supports `role="grid"` and `aria-live` regions is supported. The parallel DOM approach works independently of the rendering strategy — Canvas 2D, WebGL2, and OffscreenCanvas modes all produce the same accessible output.

@@ -1,111 +1,90 @@
-The `@next_term/react` package provides React components that wrap `WebTerminal` from `@next_term/web`.
+`@next_term/react` wraps `@next_term/web` in idiomatic React components for single-terminal and multi-pane layouts.
 
 Source: [`packages/react/src/`](https://github.com/rahulpandita/react-term/tree/main/packages/react/src)
 
-## Terminal
+## Terminal Component
 
-[`packages/react/src/Terminal.tsx`](https://github.com/rahulpandita/react-term/blob/main/packages/react/src/Terminal.tsx)
-
-`Terminal` is a `forwardRef` component that mounts a `WebTerminal` instance into a `(div)` container.
-
-### Props
-
-| Prop | Type | Default | Description |
-|------|------|---------|-------------|
-| `cols` | `number` | `80` | Terminal columns |
-| `rows` | `number` | `24` | Terminal rows |
-| `fontSize` | `number` | `16` | Font size in CSS pixels |
-| `fontFamily` | `string` | `'Courier New', monospace` | Font family |
-| `theme` | `Partial(Theme)` | VS Code Dark | Color theme |
-| `scrollback` | `number` | `1000` | Scrollback history lines |
-| `onData` | `(data: Uint8Array) => void` | — | Called when terminal produces output (user input, responses) |
-| `onResize` | `(size: {cols, rows}) => void` | — | Called on terminal resize |
-| `onTitleChange` | `(title: string) => void` | — | Called on OSC title change |
-| `autoFit` | `boolean` | `false` | Auto-resize terminal to fill container via `ResizeObserver` |
-| `className` | `string` | — | CSS class on the container `(div)` |
-| `style` | `CSSProperties` | — | Inline styles on the container `(div)` |
-| `renderMode` | `'auto'\|'offscreen'\|'main'` | `'auto'` | Rendering mode selection |
-| `renderer` | `'auto'\|'webgl'\|'canvas2d'` | `'auto'` | Renderer backend |
-| `useWorker` | `boolean` | auto | Run VT parser in a Web Worker |
-| `sharedContext` | `SharedWebGLContext` | — | Share a WebGL context with other panes (see `TerminalPane`) |
-| `paneId` | `string` | — | Unique pane ID within the shared context |
-
-### TerminalHandle (ref)
+`Terminal` is a `forwardRef` component that creates and manages a `WebTerminal` instance.
 
 ```tsx
-const termRef = useRef(TerminalHandle)(null);
-
-(Terminal ref={termRef} ... /)
-
-// Imperative API:
-termRef.current.write('Hello, world!\r\n');
-termRef.current.resize(120, 40);
-termRef.current.focus();
-termRef.current.blur();
-termRef.current.fit(); // resize to container
-```
-
-| Method | Description |
-|--------|-------------|
-| `write(data: string \| Uint8Array)` | Feed data to the VT parser |
-| `resize(cols, rows)` | Resize the terminal |
-| `focus()` | Focus the terminal for keyboard input |
-| `blur()` | Blur the terminal |
-| `fit()` | Resize to fill the container element |
-
-### autoFit behavior
-
-When `autoFit` is `true`, a `ResizeObserver` watches the container element and a `requestAnimationFrame`-debounced handler calls `fit()` on each size change. On iOS and Android, `visualViewport` resize/scroll events are also listened to so the terminal correctly adjusts when the virtual keyboard appears or disappears.
-
-### Minimal example
-
-```tsx
+import { Terminal, type TerminalHandle } from '`@next_term/react`';
 import { useRef } from 'react';
-import { Terminal } from '`@next_term/react`';
-import type { TerminalHandle } from '`@next_term/react`';
 
-function MyTerminal({ socket }: { socket: WebSocket }) {
+function MyApp() {
   const termRef = useRef(TerminalHandle)(null);
 
   return (
     (Terminal
       ref={termRef}
-      autoFit
+      cols={80}
+      rows={24}
       fontSize={14}
-      fontFamily="'Cascadia Code', monospace"
+      fontFamily="'Fira Code', monospace"
+      fontWeight={400}
+      fontWeightBold={700}
+      autoFit
       onData={(data) =) socket.send(data)}
-      style={{ width: '100%', height: '100%' }}
+      onResize={({ cols, rows }) => socket.send(resizeMessage(cols, rows))}
     />
   );
 }
 ```
 
-## TerminalPane
+### TerminalProps
 
-[`packages/react/src/TerminalPane.tsx`](https://github.com/rahulpandita/react-term/blob/main/packages/react/src/TerminalPane.tsx)
+| Prop | Type | Default | Description |
+|------|------|---------|-------------|
+| `cols` | `number` | 80 | Terminal columns |
+| `rows` | `number` | 24 | Terminal rows |
+| `fontSize` | `number` | 16 | Font size in pixels |
+| `fontFamily` | `string` | `'Courier New', monospace` | Font family |
+| `fontWeight` | `number` | 400 | CSS font-weight for normal text |
+| `fontWeightBold` | `number` | 700 | CSS font-weight for bold text |
+| `theme` | `Partial(Theme)` | VS Code Dark | Color theme |
+| `scrollback` | `number` | 1000 | Scrollback lines |
+| `autoFit` | `boolean` | `false` | Auto-fit to container via ResizeObserver |
+| `className` | `string` | — | CSS class on the container div |
+| `style` | `React.CSSProperties` | — | Inline styles on the container div |
+| `renderMode` | `'auto'\|'offscreen'\|'main'` | `'auto'` | Thread rendering mode |
+| `renderer` | `'auto'\|'webgl'\|'canvas2d'` | `'auto'` | Renderer backend |
+| `useWorker` | `boolean` | auto (SAB) | Use Web Worker for VT parsing |
+| `sharedContext` | `SharedWebGLContext` | — | Shared WebGL context for multi-pane |
+| `paneId` | `string` | — | Pane ID within the shared context |
+| `onData` | `(data: Uint8Array) => void` | — | Outbound data callback |
+| `onResize` | `(size: {cols, rows}) => void` | — | Resize callback |
+| `onTitleChange` | `(title: string) => void` | — | OSC title change callback |
 
-`TerminalPane` manages multiple terminal instances in a split-pane layout. All panes share a single `SharedWebGLContext`, which means one WebGL2 context, one glyph atlas, and one `requestAnimationFrame` loop for any number of panes.
+### TerminalHandle (Imperative Ref)
 
-If WebGL2 initialization fails (hardware unavailable, software renderer detected), `TerminalPane` automatically falls back to independent per-pane rendering.
+```ts
+interface TerminalHandle {
+  write(data: string | Uint8Array): void;
+  resize(cols: number, rows: number): void;
+  focus(): void;
+  blur(): void;
+  fit(): void;  // manually fit to container size
+}
+```
 
-### Props
+### autoFit behavior
 
-| Prop | Type | Description |
-|------|------|-------------|
-| `layout` | `PaneLayout` | Recursive layout tree describing the split structure |
-| `onData` | `(paneId: string, data: Uint8Array) => void` | Called when any pane produces output |
-| `theme` | `Partial(Theme)` | Color theme applied to all panes |
-| `fontSize` | `number` | Font size applied to all panes |
-| `fontFamily` | `string` | Font family applied to all panes |
-| `className` | `string` | CSS class on the root container |
-| `style` | `CSSProperties` | Inline styles on the root container |
+When `autoFit` is enabled:
+- A `ResizeObserver` watches the container element
+- On mobile, `visualViewport` resize and scroll events are also monitored to handle virtual keyboard show/hide on iOS and Android
+- Container height is constrained to `visualViewport.height` when the virtual keyboard is open
+- Resize calls are debounced with `requestAnimationFrame`
 
-### TerminalPaneHandle (ref)
+### React StrictMode compatibility
 
-| Method | Description |
-|--------|-------------|
-| `getTerminal(paneId: string)` | Get the `TerminalHandle` for a specific pane |
-| `getPaneIds()` | Get all pane IDs from the current layout |
+The component uses an `initialized` ref to guard against double-invocation of `useEffect` in React 18 StrictMode. The `WebTerminal` is created exactly once per mount and disposed on unmount.
+
+### Font change behavior
+
+Changes to `fontSize`, `fontFamily`, `fontWeight`, or `fontWeightBold` props trigger `terminal.setFont(...)` on the existing `WebTerminal` instance without recreating it.
+
+## TerminalPane Component
+
+`TerminalPane` manages multiple terminal instances in a split-pane layout. All panes share a single `SharedWebGLContext` to avoid Chrome's 16-context limit. If WebGL2 initialization fails, panes fall back to independent Canvas 2D rendering.
 
 ### PaneLayout
 
@@ -113,49 +92,39 @@ If WebGL2 initialization fails (hardware unavailable, software renderer detected
 type PaneLayout =
   | { type: 'single'; id: string }
   | { type: 'horizontal'; children: PaneLayout[]; sizes?: number[] }
-  | { type: 'vertical'; children: PaneLayout[]; sizes?: number[] };
+  | { type: 'vertical';   children: PaneLayout[]; sizes?: number[] };
 ```
 
-`sizes` is an array of fractional widths/heights that must sum to 1. Defaults to equal splits.
+`sizes` is an optional array of fractional values (0–1) that must sum to 1.0. When omitted, children are distributed equally.
 
-### 2-pane split example
+### TerminalPaneProps
 
-```tsx
-import { useRef } from 'react';
-import { TerminalPane } from '`@next_term/react`';
-import type { TerminalPaneHandle } from '`@next_term/react`';
+| Prop | Type | Description |
+|------|------|-------------|
+| `layout` | `PaneLayout` | Recursive layout tree |
+| `onData` | `(paneId: string, data: Uint8Array) => void` | Data callback, includes pane ID |
+| `theme` | `Partial(Theme)` | Shared theme for all panes |
+| `fontSize` | `number` | Shared font size |
+| `fontFamily` | `string` | Shared font family |
+| `fontWeight` | `number` | CSS font-weight for normal text |
+| `fontWeightBold` | `number` | CSS font-weight for bold text |
+| `className` | `string` | CSS class on the container |
+| `style` | `React.CSSProperties` | Inline styles on the container |
 
-const layout = {
-  type: 'horizontal' as const,
-  children: [
-    { type: 'single' as const, id: 'left' },
-    { type: 'single' as const, id: 'right' },
-  ],
-  sizes: [0.5, 0.5],
-};
+### TerminalPaneHandle
 
-function SplitTerminal() {
-  const paneRef = useRef(TerminalPaneHandle)(null);
-
-  return (
-    (TerminalPane
-      ref={paneRef}
-      layout={layout}
-      fontSize={14}
-      onData={(paneId, data) =) connections[paneId].send(data)}
-      style={{ width: '100%', height: '100%' }}
-    />
-  );
+```ts
+interface TerminalPaneHandle {
+  getTerminal(paneId: string): TerminalHandle | null;
+  getPaneIds(): string[];
 }
 ```
 
-### Viewport synchronization
-
-Each pane leaf uses a `ResizeObserver` to track its position relative to the shared canvas container and calls `sharedContext.setViewport(id, x, y, width, height)` to update the viewport rectangle used for rendering and scissor clipping.
-
-### 3-pane nested split example
+### Multi-pane example
 
 ```tsx
+import { TerminalPane, type TerminalPaneHandle } from '`@next_term/react`';
+
 const layout = {
   type: 'horizontal' as const,
   children: [
@@ -170,4 +139,24 @@ const layout = {
   ],
   sizes: [0.4, 0.6],
 };
+
+function MultiPaneApp() {
+  const paneRef = useRef(TerminalPaneHandle)(null);
+
+  return (
+    (TerminalPane
+      ref={paneRef}
+      layout={layout}
+      fontSize={14}
+      fontWeight={400}
+      fontWeightBold={700}
+      onData={(paneId, data) =) connections[paneId].send(data)}
+      style={{ width: '100%', height: '100vh' }}
+    />
+  );
+}
 ```
+
+### Shared context management
+
+`TerminalPane` creates the `SharedWebGLContext` internally and passes it to each `Terminal` child via `sharedContext` and `paneId` props. Each `PaneLeaf` uses a `ResizeObserver` to call `sharedContext.setViewport()` whenever the pane's position or size changes, keeping the overlay canvas correctly aligned.
