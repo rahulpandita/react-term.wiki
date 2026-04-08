@@ -1,111 +1,8 @@
-The [`@next_term/web`](https://github.com/rahulpandita/react-term/tree/main/packages/web) package provides the browser-side terminal engine: the `WebTerminal` orchestrator, rendering backends, input handling, accessibility, a shared WebGL context for multi-pane layouts, and a set of addons.
+The `@next_term/web` package ([`packages/web/`](https://github.com/rahulpandita/react-term/tree/main/packages/web)) provides `WebTerminal` and all browser-specific infrastructure: Web Workers, WebGL2/Canvas 2D renderers, input handling, accessibility, and addons.
 
-## WebTerminal
+## Data Write Flow
 
-[`WebTerminal`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/web-terminal.ts) is the main entry point. It creates and wires together every subsystem.
-
-### Constructor options
-
-| Option | Type | Default | Description |
-|--------|------|---------|-------------|
-| `cols` | `number` | `80` | Initial column count |
-| `rows` | `number` | `24` | Initial row count |
-| `fontSize` | `number` | `14` | Font size in CSS pixels |
-| `fontFamily` | `string` | `'monospace'` | CSS font-family string |
-| `fontWeight` | `number` | `400` | Normal text weight |
-| `fontWeightBold` | `number` | `700` | Bold text weight |
-| `theme` | `Partial(Theme)` | VS Code Dark | Color theme |
-| `scrollback` | `number` | `1000` | Scrollback buffer rows |
-| `useWorker` | `boolean` | `true` (when SAB available) | Run VT parser in a Web Worker |
-| `renderer` | `'auto'\|'webgl'\|'canvas2d'` | `'auto'` | Renderer backend |
-| `renderMode` | `'auto'\|'offscreen'\|'main'` | `'auto'` | Whether render loop runs off-screen |
-| `sharedContext` | `SharedWebGLContext` | — | Shared WebGL context for multi-pane |
-| `paneId` | `string` | — | Pane ID within a shared context |
-| `devicePixelRatio` | `number` | `window.devicePixelRatio` | HiDPI scale factor |
-
-### Public API
-
-```typescript
-terminal.write(data: string | Uint8Array): void
-terminal.resize(cols: number, rows: number): void
-terminal.setTheme(theme: Partial(Theme)): void
-terminal.setFont(fontSize, fontFamily, fontWeight?, fontWeightBold?): void
-terminal.loadAddon(addon: ITerminalAddon): void
-terminal.focus(): void
-terminal.blur(): void
-terminal.getCellSize(): { width: number; height: number }
-terminal.dispose(): void
-```
-
-### Web font loading
-
-When a custom `fontFamily` is configured, `WebTerminal` automatically calls `ensureFont` on construction and again whenever `setFont` is called. `ensureFont` uses the CSS Font Loading API to load each non-generic family name in the font stack. If the font completes loading after the atlas has already rasterized glyphs, `setFont` is triggered again to recreate the atlas and re-rasterize everything with the correct typeface. Generic families (`monospace`, `serif`, `sans-serif`, `system-ui`, `ui-monospace`, etc.) are skipped.
-
-## WorkerBridge
-
-[`WorkerBridge`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/worker-bridge.ts) manages the VT parser worker lifecycle.
-
-- Initializes the worker with the shared `CellGrid` SAB and initial terminal dimensions.
-- Buffers incoming `write()` calls in a queue and pauses the caller when the queue exceeds `HIGH_WATERMARK` (2 MB), resuming at `LOW_WATERMARK` (512 KB).
-- Forwards `resize` messages and handles the `flush` callback that signals the parser has consumed a batch.
-- Falls back gracefully if the worker fails to start or SAB is unavailable.
-
-## RenderBridge
-
-[`RenderBridge`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/render-bridge.ts) manages the OffscreenCanvas render worker.
-
-- Detects OffscreenCanvas availability with `canUseOffscreenCanvas()`.
-- Transfers the canvas to the worker on `start()` and proxies `resize`, `setTheme`, `setFont`, `updateCursor`, `updateSelection`, and `dispose` messages.
-- `setFont` passes `fontSize`, `fontFamily`, `fontWeight`, and `fontWeightBold` so the worker-side `GlyphAtlas` stays in sync.
-
-## Canvas2DRenderer
-
-[`Canvas2DRenderer`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/renderer.ts) implements `IRenderer` using the 2D canvas API. It is the universal fallback when WebGL2 is unavailable and also runs on the main thread in Parser Worker mode.
-
-- Renders only dirty rows each frame.
-- Supports bold, italic, inverse, underline, and strikethrough text attributes.
-- `build256Palette()` pre-computes the xterm-256 color table.
-
-## WebGLRenderer and GlyphAtlas
-
-[`WebGLRenderer`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/webgl-renderer.ts) uses instanced WebGL2 rendering with two draw calls per frame: one for background rectangles and one for foreground glyphs.
-
-[`GlyphAtlas`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/webgl-renderer.ts) rasterizes glyphs into an alpha-only `OffscreenCanvas` texture, keyed by codepoint, bold flag, and italic flag.
-
-### GlyphAtlas API
-
-| Method | Description |
-|--------|-------------|
-| `getGlyph(codepoint, bold, italic)` | Returns cached `GlyphInfo` or rasterizes the glyph on demand |
-| `clearCache()` | Resets all rasterization state — clears the cache map, resets atlas position, and clears the canvas. Called when the underlying font changes (e.g., after a web font loads). |
-| `upload(gl)` | Uploads the atlas texture to GPU if dirty |
-| `dispose(gl)` | Releases the WebGL texture |
-
-When `WebGLRenderer.setFont()` is called (e.g., after a web font loads), it disposes the old atlas and creates a new `GlyphAtlas` instance with the updated font parameters, ensuring all glyphs are re-rasterized at the correct size and typeface.
-
-## InputHandler
-
-[`InputHandler`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/input-handler.ts) translates DOM keyboard, mouse, touch, and paste events into terminal escape sequences.
-
-- Supports Kitty keyboard protocol flags 1 (CSI u), 2 (event type), 4 (alternate shifted keys + base), 8 (all keys), and 16 (associated text).
-- Mouse reporting: normal, button-event, any-event, and SGR-extended modes.
-- Touch: maps swipe gestures to scroll and tap to click.
-
-## AccessibilityManager
-
-[`AccessibilityManager`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/accessibility.ts) maintains a parallel DOM tree for screen readers.
-
-- A visually hidden `role="grid"` element mirrors terminal content with `role="row"` and `role="gridcell"` children.
-- An `aria-live="polite"` region announces newly written text at up to 10 Hz (100 ms throttle).
-- Updates are batched so screen readers receive coherent output rather than character-by-character noise.
-
-## SharedWebGLContext
-
-[`SharedWebGLContext`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/shared-context.ts) lets multiple `WebTerminal` instances share a single WebGL2 context, working around Chrome's 16-context limit in multi-pane layouts.
-
-- All panes write instance data into a single buffer; `gl.scissor` clips each pane's draw to its viewport.
-- On construction, detects software renderers (SwiftShader / llvmpipe) via `WEBGL_debug_renderer_info` and throws so callers can fall back to per-pane Canvas 2D.
-- Background instance buffer uses 8 floats per instance (`SC_BG_INSTANCE_FLOATS`); glyph buffer uses 14 floats (`SC_GLYPH_INSTANCE_FLOATS`, includes pane offset).
+The following sequence shows how terminal data travels from `WebTerminal.write()` to the rendered frame:
 
 ```mermaid
 sequenceDiagram
@@ -113,65 +10,159 @@ sequenceDiagram
   participant WT as WebTerminal
   participant WB as WorkerBridge
   participant PW as Parser Worker
-  participant SAB as CellGrid (SAB)
+  participant SAB as SharedArrayBuffer
+  participant RW as Render Worker
+
   App->>WT: write(data)
-  WT->>WB: enqueue chunk
-  WB-->>PW: postMessage(data)
-  PW->>SAB: setCell / markDirty
-  SAB-->>WT: dirty rows → requestAnimationFrame
-  WT->>WT: render dirty rows
+  WT->>WB: write(data)
+  WB->>PW: postMessage({type:'write'}, [data])
+  PW->>SAB: VTParser writes cells + markDirty()
+  PW-->>WB: postMessage({type:'flush', cursor})
+  WB-->>WT: onFlush(isAlternate)
+  RW->>SAB: isDirty(row)? render row
+  RW->>RW: clearDirty(row)
 ```
+
+## WebTerminal
+
+[`WebTerminal`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/web-terminal.ts) is the main orchestrator. It:
+
+- Creates `BufferSet` and `CellGrid` on the main thread, allocating `SharedArrayBuffer`s for both normal and alternate screens
+- Starts `WorkerBridge` (parser off-thread) or `VTParser` (main thread fallback) depending on `useWorker` and SAB availability
+- Starts `RenderBridge` (OffscreenCanvas worker) or a main-thread `WebGLRenderer` / `Canvas2DRenderer` depending on `renderMode` and feature support
+- Owns the `requestAnimationFrame` loop when rendering on the main thread
+- Manages `InputHandler`, `AccessibilityManager`, addons, and scrollback viewport
+
+### Constructor Options
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `cols` | 80 | Terminal columns |
+| `rows` | 24 | Terminal rows |
+| `fontSize` | 14 | Font size in CSS pixels |
+| `fontFamily` | `'Menlo', ...` | Font stack |
+| `fontWeight` | 400 | Normal text CSS font-weight |
+| `fontWeightBold` | 700 | Bold text CSS font-weight |
+| `theme` | VS Code Dark | Partial `Theme` override |
+| `scrollback` | 1000 | Scrollback lines (max 5000) |
+| `useWorker` | `true` when SAB available | Run VT parser in a Web Worker |
+| `renderer` | `'auto'` | `'auto'` \| `'webgl'` \| `'canvas2d'` |
+| `renderMode` | `'auto'` | `'auto'` \| `'offscreen'` \| `'main'` |
+| `sharedContext` | — | `SharedWebGLContext` for multi-pane |
+| `paneId` | — | Unique pane ID within shared context |
+
+Dimensions are clamped to `MAX_COLS = MAX_ROWS = 500`.
+
+## WorkerBridge
+
+[`WorkerBridge`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/worker-bridge.ts) manages the lifecycle of the parser Web Worker.
+
+### SharedArrayBuffer Sharing
+
+On `start()` and `resize()`, `WorkerBridge` calls the private `getSharedBuffers()` helper to include both the normal-screen SAB and the alternate-screen SAB in the message:
+
+```ts
+worker.postMessage({
+  type: 'init',
+  cols, rows, scrollback,
+  sharedBuffer: grid.getBuffer(),        // normal screen SAB
+  sharedAltBuffer: altGrid.getBuffer(),  // alternate screen SAB
+});
+```
+
+The parser worker uses these to construct its `BufferSet` over the **same** memory as the main-thread renderer. Without the alternate buffer SAB, fullscreen apps (vim, top, htop) render blank because the worker writes to a private buffer that the renderer never reads.
+
+### Flow Control
+
+| Constant | Value | Purpose |
+|----------|-------|--------|
+| `HIGH_WATERMARK` | 2 MB | Pause writes when pending bytes exceed this |
+| `LOW_WATERMARK` | 512 KB | Resume writes when pending bytes drop below this |
+
+Writes that arrive while paused are queued in `writeQueue` and drained after a `flush` message reduces `pendingBytes` below the low watermark.
+
+### Non-SAB Fallback
+
+When SAB is unavailable the worker owns its own `ArrayBuffer` and sends back cell data as `Transferable` objects in the `flush` message. `WorkerBridge.applyFlush()` copies only dirty rows from the transferred buffer into the main-thread `CellGrid`.
+
+## RenderBridge
+
+[`RenderBridge`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/render-bridge.ts) transfers the `(canvas)` element's control surface to the render worker via `canvas.transferControlToOffscreen()`. The render worker runs its own `requestAnimationFrame` loop using a WebGL2 context, keeping the entire render pipeline off the main thread.
+
+## Canvas2DRenderer
+
+The Canvas 2D renderer ([`renderer.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/renderer.ts)) is the universal fallback. It renders only dirty rows on each frame using `fillRect` for backgrounds and `fillText` for glyphs.
+
+## WebGLRenderer
+
+[`WebGLRenderer`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/webgl-renderer.ts) renders the terminal with exactly **2 draw calls per frame**:
+
+1. **Background pass** — one instanced draw for all non-default background cells
+2. **Glyph pass** — one instanced draw for all visible characters
+
+Glyphs are cached in an alpha-only `GlyphAtlas` (an `OffscreenCanvas`). Colors are applied at render time via shader multiplication, so a single atlas entry serves all color variants of the same glyph. `hexToFloat4` supports all CSS color formats (hex, `rgb()`, `rgba()`, `hsl()`, `oklch()`, named colors) using a 1×1 `OffscreenCanvas` as a CSS engine in worker contexts.
+
+## InputHandler
+
+[`InputHandler`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/input-handler.ts) translates DOM `keydown`, `keyup`, mouse, touch, and paste events into VT byte sequences. It supports the Kitty keyboard protocol enhancement levels (1–16) and sends output via the `onData` callback.
+
+## AccessibilityManager
+
+See [[Accessibility]] for details on the parallel ARIA DOM.
+
+## SharedWebGLContext
+
+[`SharedWebGLContext`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/shared-context.ts) multiplexes any number of terminal panes through a single WebGL2 context, bypassing Chrome's 16-context-per-page limit.
+
+Each registered pane provides its `CellGrid`, `CursorState`, and a **viewport rectangle in CSS pixels**. On each `render()` call, the context:
+
+1. Checks all registered terminals for dirty rows — if none are dirty, the call returns immediately (`preserveDrawingBuffer: true` retains the previous frame)
+2. Packs per-instance data for all panes into a single buffer with per-instance viewport offsets
+3. Issues one background draw call and one glyph draw call for all panes combined
+
+This architecture delivers 120 FPS for 16-pane layouts — a 4× improvement over per-pane contexts which saturate at ~30 FPS.
 
 ## Addons
 
-Addons extend `WebTerminal` without modifying its core. Load them with `terminal.loadAddon(addon)`.
-
 ### SearchAddon
 
-[`SearchAddon`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/addons/search.ts) performs text search across the visible grid.
-
-```typescript
+```ts
 import { SearchAddon } from '`@next_term/web`';
 
 const search = new SearchAddon();
 terminal.loadAddon(search);
 
-// Find all matches
-const matches = search.findAll('error', { caseSensitive: false, regex: false });
-// matches: Array<{ row, startCol, endCol }>
-
-// Highlight matches in the renderer
-terminal.setHighlights(matches, currentIndex);
+// Find next match (supports regex)
+search.findNext('error', { caseSensitive: false, regex: true });
+search.findPrevious('error');
 ```
-
-`SearchOptions`: `caseSensitive` (default `false`), `wholeWord` (default `false`), `regex` (default `false`).
 
 ### WebLinksAddon
 
-[`WebLinksAddon`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/addons/web-links.ts) auto-detects `(redacted) and `https://` URLs in terminal output and makes them clickable.
-
-```typescript
+```ts
 import { WebLinksAddon } from '`@next_term/web`';
 
-const links = new WebLinksAddon();
+const links = new WebLinksAddon((event, uri) => {
+  window.open(uri, '_blank');
+});
 terminal.loadAddon(links);
-// URLs in output are now clickable; matches expose { row, startCol, endCol, url }
 ```
+
+URLs are detected automatically. Clicking a highlighted URL invokes the callback.
 
 ### FitAddon
 
-[`FitAddon`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/addons/fit.ts) resizes the terminal to fill its container element.
-
-```typescript
+```ts
 import { FitAddon } from '`@next_term/web`';
 
 const fit = new FitAddon();
 terminal.loadAddon(fit);
 
-// Resize to container on mount and window resize
+// Resize terminal to fill its container
 fit.fit();
-window.addEventListener('resize', () => fit.fit());
 
-// Or just calculate the dimensions without resizing
-const dims = fit.proposeDimensions(); // { cols, rows } | null
+// Or enable auto-fit on container resize
+fit.activate();
 ```
+
+Addons are loaded via `terminal.loadAddon(addon)` and disposed automatically when the terminal is disposed.

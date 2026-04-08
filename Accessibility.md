@@ -1,51 +1,50 @@
-react-term maintains a parallel DOM alongside the canvas that exposes terminal content to screen readers and assistive technologies via ARIA.
-
-Source: [`packages/web/src/accessibility.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/accessibility.ts)
+react-term maintains a parallel, invisible DOM alongside the canvas that exposes terminal content to screen readers and assistive technologies.
 
 ## AccessibilityManager
 
-`AccessibilityManager` constructs and updates a hidden DOM tree that mirrors the terminal's visible rows.
+[`AccessibilityManager`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/accessibility.ts) builds and updates an ARIA grid that mirrors the visible terminal rows.
 
 ### Structure
 
-```
-(div role="grid" aria-label="Terminal" class="a11y-terminal")
-  (div role="row")  
-    <span role="gridcell">row text content</span>
-  (/div)
+```html
+(div role="grid" aria-label="Terminal" style="position:absolute; clip:rect(0,0,0,0); opacity:0; pointer-events:none")
+  (div role="row" aria-rowindex="1")row 1 text(/div)
+  (div role="row" aria-rowindex="2")row 2 text(/div)
   ...
-  (div role="log" aria-live="polite" /)  
+  (div role="log" aria-live="polite" aria-atomic="false")most recent output(/div)
 (/div)
 ```
 
-The container is absolutely positioned off-screen with `clip`, `opacity: 0`, and `pointer-events: none`, making it invisible but accessible to screen readers.
+The container is positioned absolutely and clipped out of the visual viewport so it does not affect layout or interact with pointer events.
 
-### Update throttling
+### Screen Reader Announcements
 
-Row updates are batched and flushed at **10 Hz** (every 100 ms) to avoid overwhelming screen readers with rapid terminal output:
+A live region (`role="log"`, `aria-live="polite"`) announces new terminal output. Updates are **throttled to 10 Hz** (100 ms minimum interval between flushes) to prevent screen readers from being overwhelmed during high-speed streaming.
 
-- `schedule()` marks that a flush is needed
-- `flush()` rebuilds the text content of changed rows using `extractRowText(grid, row)`
-- New output lines are also posted to the `aria-live` region with `role="log"` so screen readers announce them
+`extractRowText(grid, row)` converts a row of cell codepoints to a string, trimming trailing spaces.
 
-### Row text extraction
+### Update Lifecycle
 
-`extractRowText(grid, row)` reads the Unicode codepoints from a `CellGrid` row and returns a string, collapsing null-width cells and trimming trailing whitespace.
+1. After each terminal flush the renderer calls `accessibilityManager.schedule()`
+2. `schedule()` queues a microtask (or a 100 ms timeout) to call `flush()`
+3. `flush()` rebuilds changed row elements and updates the live region with new content
 
-### Lifecycle
+### Usage
+
+`AccessibilityManager` is created and owned by `WebTerminal`. It is activated when the terminal is attached to the DOM and disposed when the terminal is disposed. No configuration is required — it is always enabled.
 
 ```ts
-const a11y = new AccessibilityManager(container, grid, cols, rows);
-
-// Call when terminal content changes:
-a11y.schedule();
-
-// Teardown:
-a11y.dispose();
+// Internal usage in WebTerminal:
+this.accessibilityManager = new AccessibilityManager(container);
+// ...
+this.accessibilityManager.schedule();
 ```
 
-`AccessibilityManager` is created by `WebTerminal` on construction and disposed automatically when `WebTerminal.dispose()` is called.
+### ARIA Attributes Used
 
-## Browser Support
-
-Any browser that supports `role="grid"` and `aria-live` regions is supported. The parallel DOM approach works independently of the rendering strategy — Canvas 2D, WebGL2, and OffscreenCanvas modes all produce the same accessible output.
+| Element | Role | Attribute | Value |
+|---------|------|-----------|-------|
+| Container | `grid` | `aria-label` | `"Terminal"` |
+| Row | `row` | `aria-rowindex` | Row number (1-based) |
+| Live region | `log` | `aria-live` | `"polite"` |
+| Live region | — | `aria-atomic` | `"false"` |

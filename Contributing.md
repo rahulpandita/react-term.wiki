@@ -1,92 +1,80 @@
-react-term is a TypeScript monorepo managed with **pnpm workspaces**. This guide covers local setup, running tests, and code style expectations.
+react-term uses a **pnpm monorepo** with [Biome]((biomejs.dev/redacted) for linting/formatting and [Vitest]((vitest.dev/redacted) for testing.
 
 ## Setup
 
-```bash
-# Clone the repository
+```sh
 git clone https://github.com/rahulpandita/react-term.git
 cd react-term
-
-# Install dependencies
 pnpm install
 
-# Set up pre-commit hooks (optional)
+# Optional: install pre-commit hooks
 git config core.hooksPath .githooks
 ```
 
-## Package Structure
+## Workspace Structure
 
-| Package | Path | Description |
-|---------|------|-------------|
-| `@next_term/core` | `packages/core/` | Cell grid, VT parser, buffer management |
-| `@next_term/web` | `packages/web/` | Renderers, workers, addons |
-| `@next_term/react` | `packages/react/` | React components |
-| `@next_term/native` | `packages/native/` | React Native components |
-| Demo | `packages/demo/` | Local echo demo app |
-| Benchmarks | `packages/bench/` | Parser benchmarks |
-| E2E Benchmarks | `packages/e2e-bench/` | End-to-end benchmarks vs xterm.js |
+| Directory | Package | Contents |
+|-----------|---------|----------|
+| `packages/core/` | `@next_term/core` | CellGrid, VTParser, Buffer, types |
+| `packages/web/` | `@next_term/web` | WebTerminal, renderers, workers, addons |
+| `packages/react/` | `@next_term/react` | `(Terminal)` and `(TerminalPane)` components |
+| `packages/native/` | `@next_term/native` | React Native components and Skia renderer |
+| `packages/demo/` | `@next_term/demo` | Local echo demo app |
+| `packages/comparison/` | `@next_term/comparison` | Benchmark comparison app (react-term vs xterm.js) |
 
-## Common Commands
+## Scripts
 
-```bash
-pnpm test          # Run all tests (vitest)
-pnpm test:watch    # Watch mode
-pnpm dev           # Start demo (local echo)
-pnpm start         # Start demo with PTY server
-pnpm build         # Build all packages
-pnpm lint          # Lint all packages (Biome)
-pnpm lint:fix      # Auto-fix lint issues
-pnpm typecheck     # TypeScript type checking
-pnpm bench         # Parser benchmarks
-```
+Run from the repository root:
 
-## Running Tests
+| Script | Command | Description |
+|--------|---------|-------------|
+| Test | `pnpm test` | Run all tests with Vitest |
+| Test (watch) | `pnpm test:watch` | Run tests in watch mode |
+| Lint | `pnpm lint` | Check all TypeScript files with Biome |
+| Lint fix | `pnpm lint:fix` | Auto-fix lint issues |
+| Type check | `pnpm typecheck` | TypeScript type check across all packages |
+| Build | `pnpm build` | Build all packages |
+| Demo | `pnpm dev` | Start demo with local echo (no PTY) |
+| Demo (PTY) | `pnpm start` | Start demo with a real PTY server |
+| Benchmark | `pnpm bench` | Run parser benchmarks |
+| Comparison | `pnpm --filter `@next_term/comparison` dev` | Start the react-term vs xterm.js comparison app |
 
-Tests use [vitest]((vitest.dev/redacted) with jsdom. The test configuration is in [`vitest.config.ts`](https://github.com/rahulpandita/react-term/blob/main/vitest.config.ts):
+## Tests
 
-```bash
-# Run all tests
-pnpm test
-
-# Run tests for a specific package
-pnpm --filter `@next_term/core` test
-pnpm --filter `@next_term/web` test
-
-# Run in watch mode
-pnpm test:watch
-```
-
-Test files follow the pattern `packages/*/src/**/*.test.ts`. Package aliases (`@next_term/core`, `@next_term/web`) are resolved to their source directories in the test environment.
-
-## Adding Tests
-
-Place new test files adjacent to the source they test:
-
-```
-packages/web/src/renderer.ts
-packages/web/src/__tests__/renderer.test.ts
-```
-
-Import from the package alias directly — the vitest config resolves these to the source:
+Tests live alongside source files at `packages/*/src/**/*.test.ts`. The Vitest configuration resolves package aliases:
 
 ```ts
-import { Canvas2DRenderer } from '`@next_term/web`';
-import { CellGrid } from '`@next_term/core`';
+// vitest.config.ts
+{
+  resolve: {
+    alias: {
+      '`@next_term/core`': 'packages/core/src/index.ts',
+      '`@next_term/web`': 'packages/web/src/index.ts',
+    }
+  },
+  include: ['packages/*/src/**/*.test.ts']
+}
+```
+
+To run tests for a single package:
+
+```sh
+pnpm --filter `@next_term/core` test
 ```
 
 ## Code Style
 
-react-term uses [Biome]((biomejs.dev/redacted) for formatting and linting (configured in [`biome.json`](https://github.com/rahulpandita/react-term/blob/main/biome.json)):
+- **Formatter and linter**: [Biome]((biomejs.dev/redacted) — configuration in [`biome.json`](https://github.com/rahulpandita/react-term/blob/main/biome.json)
+- **Language**: TypeScript throughout; all public APIs are typed
+- **Imports**: Use package aliases (`@next_term/core`) within the monorepo, not relative cross-package paths
+- **No comments** unless the code needs clarification
 
-```bash
-pnpm lint        # Check
-pnpm lint:fix    # Auto-fix
-```
+Pre-commit hooks run `biome check` on staged `.ts`/`.tsx` files when configured.
 
-Pre-commit hooks run `biome check --write` on staged `.ts` and `.tsx` files via `lint-staged`.
+## Pull Request Checklist
 
-Key style expectations:
-- TypeScript strict mode is enabled across all packages
-- Prefer explicit types over inferred ones for public APIs
-- Comments should explain *why*, not *what*
-- No `console.log` in production code (use `console.warn` for degradation notices only)
+- [ ] `pnpm test` passes (all 1512+ tests)
+- [ ] `pnpm typecheck` is clean
+- [ ] `pnpm lint` reports 0 errors and 0 warnings
+- [ ] New features include test coverage
+- [ ] Breaking changes are documented in the PR description
