@@ -1,50 +1,42 @@
-react-term maintains a parallel, invisible DOM alongside the canvas that exposes terminal content to screen readers and assistive technologies.
+react-term includes a built-in accessibility layer that maintains a parallel DOM alongside the canvas, allowing screen readers and assistive technologies to navigate terminal content.
 
 ## AccessibilityManager
 
-[`AccessibilityManager`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/accessibility.ts) builds and updates an ARIA grid that mirrors the visible terminal rows.
+[`AccessibilityManager`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/accessibility.ts) is instantiated by `WebTerminal` and updated on every terminal flush. It operates entirely outside the visual rendering path.
 
-### Structure
+## Parallel DOM Structure
+
+A visually hidden `role="grid"` element mirrors the full terminal viewport:
 
 ```html
-(div role="grid" aria-label="Terminal" style="position:absolute; clip:rect(0,0,0,0); opacity:0; pointer-events:none")
-  (div role="row" aria-rowindex="1")row 1 text(/div)
-  (div role="row" aria-rowindex="2")row 2 text(/div)
-  ...
-  (div role="log" aria-live="polite" aria-atomic="false")most recent output(/div)
+(div
+  role="grid"
+  aria-label="Terminal"
+  style="position:absolute; clip:rect(0 0 0 0); opacity:0; pointer-events:none;"
+)
+  (div role="row")
+    <span role="gridcell">ls -la</span>
+    <span role="gridcell"> </span>
+    
+  (/div)
+  
 (/div)
 ```
 
-The container is positioned absolutely and clipped out of the visual viewport so it does not affect layout or interact with pointer events.
+The element is positioned absolutely with a zero-size clipping rect and `opacity: 0` so it does not affect visual layout but remains traversable in the accessibility tree.
 
-### Screen Reader Announcements
+## Screen Reader Support
 
-A live region (`role="log"`, `aria-live="polite"`) announces new terminal output. Updates are **throttled to 10 Hz** (100 ms minimum interval between flushes) to prevent screen readers from being overwhelmed during high-speed streaming.
+A separate `role="log"` / `aria-live="polite"` live region announces newly printed terminal output to screen readers without requiring keyboard focus on individual cells:
 
-`extractRowText(grid, row)` converts a row of cell codepoints to a string, trimming trailing spaces.
-
-### Update Lifecycle
-
-1. After each terminal flush the renderer calls `accessibilityManager.schedule()`
-2. `schedule()` queues a microtask (or a 100 ms timeout) to call `flush()`
-3. `flush()` rebuilds changed row elements and updates the live region with new content
-
-### Usage
-
-`AccessibilityManager` is created and owned by `WebTerminal`. It is activated when the terminal is attached to the DOM and disposed when the terminal is disposed. No configuration is required — it is always enabled.
-
-```ts
-// Internal usage in WebTerminal:
-this.accessibilityManager = new AccessibilityManager(container);
-// ...
-this.accessibilityManager.schedule();
+```html
+(div role="log" aria-live="polite" aria-atomic="false")
+  
+(/div)
 ```
 
-### ARIA Attributes Used
+## Throttling
 
-| Element | Role | Attribute | Value |
-|---------|------|-----------|-------|
-| Container | `grid` | `aria-label` | `"Terminal"` |
-| Row | `row` | `aria-rowindex` | Row number (1-based) |
-| Live region | `log` | `aria-live` | `"polite"` |
-| Live region | — | `aria-atomic` | `"false"` |
+Updates are throttled to **10 Hz** (minimum 100 ms between flushes) via `schedule()` / `flush()`. This prevents flooding assistive technologies during high-frequency terminal output (progress bars, streaming logs) while keeping the accessibility tree reasonably current.
+
+`extractRowText(grid, row)` converts a row of cell codepoints to a plain string for insertion into the parallel DOM.

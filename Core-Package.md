@@ -1,167 +1,154 @@
-The `@next_term/core` package ([`packages/core/`](https://github.com/rahulpandita/react-term/tree/main/packages/core)) contains the shared data structures and VT parser used by all render targets.
-
-## Component Relationships
+The [`@next_term/core`](https://github.com/rahulpandita/react-term/tree/main/packages/core) package provides the fundamental data structures and algorithms: the SharedArrayBuffer-backed cell grid, buffer management, the VT parser, and Unicode character-width utilities.
 
 ```mermaid
 classDiagram
+  direction LR
   class CellGrid {
-    +cols: number
-    +rows: number
-    +data: Uint32Array
-    +dirtyRows: Int32Array
-    +cursorData: Int32Array
-    +rowOffsetData: Int32Array
-    +isShared: boolean
-    +constructor(cols, rows, existingBuffer?)
-    +setCell(row, col, cp, fg, bg, attrs)
+    +SharedArrayBuffer data
+    +SharedArrayBuffer dirtyRows
+    +setCell(row, col, cp, attrs)
+    +isWide(row, col) bool
+    +isSpacerCell(row, col) bool
     +markDirty(row)
-    +isDirty(row): boolean
-    +clearDirty(row)
-    +rotateUp(n)
-    +rotateDown(n)
-    +setCursor(row, col, visible, style)
-    +getCursor()
-    +getBuffer()
+    +rotateUp()
+    +extractText(row) string
   }
   class Buffer {
-    +grid: CellGrid
-    +cursor: CursorState
-    +scrollTop: number
-    +scrollBottom: number
-    +tabStops: Set
+    +CellGrid grid
+    +CursorState cursor
+    +scrollTop number
+    +scrollBottom number
     +scrollUp()
     +scrollDown()
     +saveCursor()
     +restoreCursor()
   }
   class BufferSet {
-    +normal: Buffer
-    +alternate: Buffer
-    +active: Buffer
-    +scrollback: Uint32Array[]
+    +Buffer normal
+    +Buffer alternate
+    +Buffer active
+    +scrollback Uint32Array[]
     +activateAlternate()
     +activateNormal()
-    +scrollUpWithHistory()
+    +pushScrollback()
+    +borrowRowBuffer(size)
   }
   class VTParser {
-    +parse(data: Uint8Array)
-    +resize(cols, rows)
+    +parse(data Uint8Array)
+    +onOsc(code, data)
+    +onDcs(data)
+    +onPrint(cp)
+    +onExecute(cp)
   }
-  BufferSet "1" *-- "2" Buffer
-  Buffer "1" *-- "1" CellGrid
-  VTParser --> BufferSet : writes to
+  class wcwidth {
+    +wcwidth(cp) 0|1|2
+    +isCombining(cp) bool
+  }
+  Buffer --> CellGrid
+  BufferSet --> Buffer
+  VTParser --> BufferSet
+  VTParser --> wcwidth
 ```
 
 ## CellGrid
 
-[`CellGrid`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/cell-grid.ts) is the low-level cell storage layer. It allocates a contiguous `SharedArrayBuffer` (or `ArrayBuffer` when SAB is unavailable) and exposes typed array views over it.
+[`CellGrid`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/cell-grid.ts) is the low-level terminal display buffer backed by `SharedArrayBuffer`. It can be shared across Web Workers with zero-copy access via `getBuffer()`, which returns the underlying SAB.
 
-### Buffer Layout
+Each cell occupies **8 bytes** (2 × `Uint32`):
 
-Each cell occupies **2 × `uint32`** (8 bytes):
+| Word | Content |
+|------|---------|
+| Word 0 | Unicode codepoint |
+| Word 1 (bits 0–7) | Foreground ANSI color index |
+| Word 1 (bits 8–14) | Attribute flags: bold, italic, underline, blink, strikethrough, inverse |
+| Word 1 (bit 15) | `ATTR_WIDE` — set on the left cell of a 2-column character |
+| Word 1 (bits 16–31) | Reserved |
 
-| Word | Bits | Field |
-|------|------|-------|
-| Word 0 | 0–20 | Unicode codepoint |
-| Word 0 | 21 | `fg-is-rgb` flag |
-| Word 0 | 22 | `bg-is-rgb` flag |
-| Word 0 | 23–30 | Foreground palette index |
-| Word 0 | 31 | Dirty flag (legacy; row-level dirty used in practice) |
-| Word 1 | 0–7 | Background palette index |
-| Word 1 | 8 | Bold |
-| Word 1 | 9 | Italic |
-| Word 1 | 10 | Underline |
-| Word 1 | 11 | Strikethrough |
-| Word 1 | 12–13 | Underline style |
-| Word 1 | 14 | Inverse |
-| Word 1 | 15 | Wide character |
+```typescript
+const grid = new CellGrid(cols, rows);
 
-The full SAB layout is: `[cell data][dirty rows][rgb colors (512)][cursor data (4)][row offset (1)]`.
+// Share the backing buffer with a worker
+worker.postMessage({ sab: grid.getBuffer() });
 
-### Constructor
-
-```ts
-new CellGrid(cols: number, rows: number, existingBuffer?: SharedArrayBuffer)
+// Read and write cells
+grid.setCell(row, col, codepoint, attrs);
+grid.isWide(row, col);        // true if this is the left cell of a wide character
+grid.isSpacerCell(row, col);  // true if this is the right-half spacer cell
 ```
 
-When `existingBuffer` is provided, the constructor creates typed array views over the **existing** SAB instead of allocating a new one. This is how the parser worker shares the same memory as the main thread — the main thread creates the `CellGrid` and sends its `SharedArrayBuffer` to the worker, which constructs its own `CellGrid` over the same memory.
+**Circular scroll**: `rotateUp()` advances the row-origin pointer in O(1) time — no data is copied. Workers sharing the same SAB see the rotation immediately.
 
-### Dirty Row Tracking
+## Buffer and BufferSet
 
-`markDirty(row)` uses `Atomics.store` when the buffer is shared, making dirty signaling safe across workers without locks. Renderers call `isDirty(row)` to skip unchanged rows and `clearDirty(row)` after rendering.
+[`Buffer`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/buffer.ts) wraps a `CellGrid` with cursor state, scroll region (top/bottom), and tab stops. It implements full-screen scrolls using O(1) circular rotation and partial scroll regions using `copyWithin`.
 
-### Circular Buffer
+[`BufferSet`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/buffer.ts) manages the normal screen, alternate screen (DECALTBUF), and scrollback history.
 
-Full-screen scroll rotates `rowOffsetData[0]` rather than copying cell data. `physicalRow(r)` maps a logical row to its physical position in the ring:
+**Scroll optimization**: When the scrollback buffer is full and a line is about to be evicted, `borrowRowBuffer(size)` returns the evicted `Uint32Array` for reuse. `copyRowInto(rowIdx, dest)` fills it in place. This eliminates ~60 K allocations per 5 MB of output and reduces scrollback time by approximately 38%.
 
-```ts
-physicalRow(row: number): number {
-  const sum = row + this.rowOffsetData[0];
-  return sum >= this.rows ? sum - this.rows : sum;
-}
+```typescript
+const bs = new BufferSet(cols, rows, maxScrollback);
+bs.activateAlternate(); // Enter alternate screen (e.g., vim, less)
+bs.activateNormal();    // Return to normal screen
 ```
-
-### Cursor in SAB
-
-`setCursor(row, col, visible, style)` writes cursor state into `cursorData` using `Atomics.store`, so render workers can read the cursor position atomically without message passing.
-
-## Buffer
-
-[`Buffer`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/buffer.ts) wraps a `CellGrid` with higher-level terminal state:
-
-- **Scroll region** (`scrollTop`, `scrollBottom`) — `scrollUp()` and `scrollDown()` use O(1) rotation for full-screen scrolls and `copyWithin` for partial scroll regions
-- **Tab stops** — default 8-column interval with `nextTabStop` / `prevTabStop`
-- **Cursor save/restore** — `DECSC` / `DECRC` support via `saveCursor()` / `restoreCursor()`
-- **Wrap pending** — `cursor.wrapPending` defers wrap to next character write
-
-## BufferSet
-
-[`BufferSet`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/buffer.ts) manages the normal and alternate screen buffers:
-
-```ts
-new BufferSet(
-  cols: number,
-  rows: number,
-  maxScrollback = 5000,
-  sharedBuffer?: SharedArrayBuffer,   // SAB for normal screen
-  sharedAltBuffer?: SharedArrayBuffer // SAB for alternate screen
-)
-```
-
-When SABs are provided, both `Buffer` instances are constructed over the shared memory. This is essential for alternate-screen applications (vim, top, htop) — without sharing the alternate buffer SAB, fullscreen apps render blank in worker mode.
-
-**Scrollback**: `scrollUpWithHistory()` pushes the evicted top row (`copyRow(0)`) into `scrollback: Uint32Array[]` before rotating the buffer. The array is capped at `maxScrollback` lines.
-
-**Alternate buffer**: `activateAlternate()` clears the alternate grid and resets cursor/scroll region. `activateNormal()` switches back without clearing.
 
 ## VTParser
 
-[`VTParser`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/parser/index.ts) implements the Paul Williams VT state machine using a pre-computed 14×256 lookup table. It writes parsed cell data and cursor updates directly into a `BufferSet`.
+[`VTParser`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/parser/index.ts) is a VT100/ANSI state machine that handles the full escape sequence repertoire including CSI, OSC, DCS, and Kitty keyboard extensions.
 
-### Supported OSC Sequences
+**Wide character handling**: For non-ASCII codepoints (`cp >= 0x80`), the parser calls `wcwidth(cp)` to determine display width. Wide characters (`width === 2`) are written with `ATTR_WIDE` set and a spacer cell (codepoint 0) placed in the next column. A wide character at the last column causes an automatic line wrap. Combining marks (`isCombining(cp) === true`) are absorbed without advancing the cursor.
 
-| OSC | Purpose |
-|-----|---------|
-| 4 | Set indexed-colour palette entry |
-| 7 | Working-directory reporting |
-| 8 | Hyperlinks |
-| 10/11/12 | Dynamic foreground / background / cursor color query and set |
-| 52 | Clipboard access |
-| 104 | Reset indexed-colour palette |
-| 133 | Shell integration (FinalTerm / iTerm2) |
+**OSC callbacks**:
 
-### Kitty Keyboard Protocol
+| Code | Purpose |
+|------|---------|
+| OSC 4 / 104 | Set / reset indexed color palette |
+| OSC 7 | Report working directory |
+| OSC 8 | Hyperlink |
+| OSC 10 / 11 / 12 | Set/query foreground, background, cursor colors |
+| OSC 52 | Clipboard access |
+| OSC 133 | Shell integration (semantic zones) |
 
-The parser handles push/pop stack, progressive enhancement flags (1 = disambiguate, 2 = event types, 4 = alternate keys, 8 = all keys, 16 = associated text) and generates CSI-u sequences for key events.
+**Kitty keyboard**: Supports push/pop/query of keyboard protocol modes via CSI `=` sequences.
 
-## Exported Types
+## wcwidth Module
 
-| Type | Description |
-|------|-------------|
-| `CursorState` | `{ row, col, visible, style, wrapPending }` |
-| `Theme` | 20-color palette (foreground, background, cursor, cursorAccent, selection, 16 ANSI) |
-| `TerminalOptions` | `{ cols, rows, scrollback, theme? }` |
-| `DirtyState` | `NONE / PARTIAL / FULL` enum |
-| `SelectionRange` | `{ startRow, startCol, endRow, endCol }` |
+[`wcwidth.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/wcwidth.ts) provides Unicode 15.1 character-width lookup. Both `wcwidth` and `isCombining` are exported from `@next_term/core`.
 
-The default theme is VS Code Dark.
+```typescript
+import { wcwidth, isCombining } from '`@next_term/core`';
+
+wcwidth(0x0041);    // 1 — 'A' (normal ASCII)
+wcwidth(0x4e2d);    // 2 — '中' (CJK Unified Ideograph)
+wcwidth(0x1f600);   // 2 — '😀' (emoji)
+wcwidth(0x0301);    // 0 — combining acute accent
+
+isCombining(0x0301); // true  — attaches to previous character
+isCombining(0x4e2d); // false
+```
+
+**Implementation**:
+
+- **O(1) BMP lookup** — A 64 KB `Uint8Array` indexed by codepoint (U+0000–U+FFFF) is populated once at module load from East Asian Width and General Category data. Each entry stores width 0, 1, or 2.
+- **Binary search for supplementary planes** — Codepoints U+10000 and above use binary search over compacted zero-width and wide range tables covering emoji, CJK Ext B–I, and tag components.
+
+| Return value | Meaning | Examples |
+|---|---|---|
+| `0` | Zero-width | Combining marks (U+0300+), ZWJ (U+200D), variation selectors, BOM |
+| `1` | Normal — 1 column | ASCII, Latin, Greek, Cyrillic, most BMP characters |
+| `2` | Wide — 2 columns | CJK Unified Ideographs, Hangul syllables, fullwidth forms, emoji |
+
+`isCombining(cp)` returns `true` for codepoints ≥ U+0300 that have width 0 — the subset the parser uses to identify marks that attach to the preceding character without advancing the cursor.
+
+## Types
+
+[`types.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/types.ts) exports the shared TypeScript interfaces:
+
+| Type | Fields |
+|------|--------|
+| `CursorState` | `row`, `col`, `visible`, `style`, `wrapPending` |
+| `TerminalOptions` | `cols`, `rows`, `scrollback`, `theme?` |
+| `Theme` | `foreground`, `background`, `cursor`, `cursorAccent`, `selection`, 16 ANSI color slots |
+| `DirtyState` | `NONE` / `PARTIAL` / `FULL` enum |
+| `SelectionState` | `anchor`, `focus` |
+| `SelectionRange` | `startRow`, `startCol`, `endRow`, `endCol` |

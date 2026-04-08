@@ -1,74 +1,39 @@
-This guide covers installing react-term, configuring cross-origin isolation, and connecting to a PTY or WebSocket.
+This guide covers installing react-term, configuring cross-origin isolation for SharedArrayBuffer, and connecting the terminal to a PTY or WebSocket.
 
 ## Prerequisites
 
-- **Node.js** 18 or later
-- **pnpm** 8 or later (the monorepo uses pnpm workspaces; individual packages can be installed with npm or yarn in your project)
-- **Browser requirements** for full off-main-thread mode:
-  - `SharedArrayBuffer` requires [`crossOriginIsolated`]((developer.mozilla.org/redacted) — the page must be served with `COOP: same-origin` and `COEP: require-corp` headers
-  - Without these headers react-term automatically falls back to the Canvas 2D main-thread renderer
+- **Node.js** ≥ 18 (for development in the monorepo; no Node.js runtime requirement in the browser)
+- **pnpm** ≥ 8 for the monorepo: `npm install -g pnpm`
+- **Cross-origin isolation** — required to enable SharedArrayBuffer and full off-main-thread mode. The page must be served with `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`
+- **WebGL2** — required for hardware-accelerated rendering; falls back to Canvas 2D automatically when unavailable
 
 ## Installation
 
-### React (web)
+For a React (web) project:
 
-```sh
+```bash
 npm install `@next_term/react` `@next_term/web`
 # or
-yarn add `@next_term/react` `@next_term/web`
-# or
 pnpm add `@next_term/react` `@next_term/web`
+# or
+yarn add `@next_term/react` `@next_term/web`
 ```
 
-### React Native
+For a React Native project:
 
-```sh
+```bash
 npm install `@next_term/native` `@next_term/core`
-# also install the Skia peer dependency
-npm install `@shopify/react-native-skia`
+# Peer dependencies:
+npm install `@shopify/react-native-skia` react-native-gesture-handler
 ```
 
-## Basic Usage
+## Configuration
 
-```tsx
-import { Terminal } from '`@next_term/react`';
-
-export function MyTerminal() {
-  return (
-    (Terminal
-      cols={80}
-      rows={24}
-      autoFit
-      fontSize={14}
-      onData={(data) =) {
-        // Send user keystrokes to your backend
-        socket.send(data);
-      }}
-    />
-  );
-}
-```
-
-To write data into the terminal (e.g. from a WebSocket message):
-
-```tsx
-const ref = useRef(TerminalHandle)(null);
-
-// In your WebSocket message handler:
-socket.onmessage = (event) => {
-  ref.current?.write(new Uint8Array(event.data));
-};
-
-(Terminal ref={ref} autoFit onData={(data) =) socket.send(data)} />
-```
-
-## Cross-Origin Isolation
-
-`SharedArrayBuffer` requires the page to be cross-origin isolated. Without these headers the terminal falls back gracefully to Canvas 2D on the main thread, but you lose the off-main-thread VT parsing and WebGL2 rendering performance.
+SharedArrayBuffer requires cross-origin isolation. Without these headers, react-term automatically falls back to main-thread parsing and Canvas 2D rendering.
 
 ### Express
 
-```js
+```javascript
 app.use((req, res, next) => {
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
   res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
@@ -78,95 +43,84 @@ app.use((req, res, next) => {
 
 ### Vite
 
-```ts
+```typescript
 // vite.config.ts
-export default defineConfig({
+export default {
   server: {
     headers: {
       'Cross-Origin-Opener-Policy': 'same-origin',
       'Cross-Origin-Embedder-Policy': 'require-corp',
     },
   },
-});
+};
 ```
 
 ### Next.js
 
-```js
+```javascript
 // next.config.js
 module.exports = {
   async headers() {
-    return [
-      {
-        source: '/(.*)',
-        headers: [
-          { key: 'Cross-Origin-Opener-Policy', value: 'same-origin' },
-          { key: 'Cross-Origin-Embedder-Policy', value: 'require-corp' },
-        ],
-      },
-    ];
+    return [{
+      source: '/(.*)',
+      headers: [
+        { key: 'Cross-Origin-Opener-Policy', value: 'same-origin' },
+        { key: 'Cross-Origin-Embedder-Policy', value: 'require-corp' },
+      ],
+    }];
   },
 };
 ```
 
-## Rendering Strategy Auto-Detection
+> **Note:** `require-corp` blocks cross-origin resources that lack a `Cross-Origin-Resource-Policy` header. CDN-hosted fonts and images may need `crossorigin="anonymous"` and a CORP header on the server.
 
-react-term selects the rendering strategy automatically:
+## Rendering Strategies
 
-```mermaid
-flowchart TD
-  A[Start] --> B{SharedArrayBuffer\navailable?}
-  B -->|Yes| C{OffscreenCanvas\navailable?}
-  B -->|No| F[Canvas 2D\nMain Thread fallback]
-  C -->|Yes| D[Full Worker\nParser + Render Workers]
-  C -->|No| E[Parser Worker\nWebGL2 on main thread]
-```
+react-term selects the best strategy automatically at runtime:
 
-You can override the strategy:
+| Strategy | Condition | Benefit |
+|----------|-----------|--------|
+| **Full Worker** | SAB + OffscreenCanvas available | Zero main-thread parser and render work |
+| **Parser Worker** | SAB available, no OffscreenCanvas | Parser off-thread; rendering on main thread |
+| **Main Thread** | Neither available | Universal fallback via Canvas 2D |
 
-```tsx
-// Force main-thread rendering (useful for debugging)
-(Terminal renderMode="main" renderer="canvas2d" /)
+The `renderMode` prop on `Terminal` can override the automatic selection to force `'webgl'` or `'canvas2d'`.
 
-// Force WebGL2 on main thread
-(Terminal renderMode="main" renderer="webgl" /)
+## Connecting to a PTY or WebSocket
 
-// Disable worker parser
-(Terminal useWorker={false} /)
-```
-
-## Connecting to a PTY
+The `onData` callback fires whenever the user types or pastes. Forward the data to your PTY process or WebSocket, then write responses back with `ref.current?.write()`.
 
 ```tsx
-import { useEffect, useRef } from 'react';
+import { useRef, useEffect } from 'react';
 import { Terminal, type TerminalHandle } from '`@next_term/react`';
 
-export function PtyTerminal({ socketUrl }: { socketUrl: string }) {
+function PtyTerminal() {
   const ref = useRef(TerminalHandle)(null);
+  const socket = useRef(WebSocket)();
 
   useEffect(() => {
-    const ws = new WebSocket(socketUrl);
-    ws.binaryType = 'arraybuffer';
+    socket.current = new WebSocket('wss://yourserver/pty');
+    socket.current.binaryType = 'arraybuffer';
 
-    ws.onmessage = (event) => {
-      ref.current?.write(new Uint8Array(event.data));
+    socket.current.onmessage = (e) => {
+      ref.current?.write(
+        e.data instanceof ArrayBuffer ? new Uint8Array(e.data) : e.data,
+      );
     };
 
-    return () => ws.close();
-  }, [socketUrl]);
+    return () => socket.current?.close();
+  }, []);
 
   return (
     (Terminal
+      cols={80}
+      rows={24}
+      autoFit={true}
+      onData={(data) =) socket.current?.send(data)}
+      onResize={(cols, rows) => {
+        socket.current?.send(JSON.stringify({ type: 'resize', cols, rows }));
+      }}
       ref={ref}
-      autoFit
-      onData={(data) =) {
-        // Forward keystrokes to the PTY
-        ws.send(data);
-      }}
-      onResize={({ cols, rows }) => {
-        // Notify the PTY server of the new size
-        ws.send(JSON.stringify({ type: 'resize', cols, rows }));
-      }}
     />
   );
 }
