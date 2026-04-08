@@ -1,81 +1,56 @@
-react-term uses an off-main-thread architecture where the VT parser and WebGL2 renderer each run in dedicated Web Workers, leaving the main thread responsible only for DOM event handling and React coordination.
+The off-main-thread architecture keeps the browser's main thread free for DOM event handling by running the VT parser and (optionally) the WebGL renderer in Web Workers backed by a SharedArrayBuffer cell grid.
 
 ## Rendering Strategies
 
-The strategy is selected at construction time based on feature availability:
-
-```mermaid
-flowchart LR
-  A["Start"] --> B{SAB available?}
-  B -- No --> C[Main Thread\nCanvas 2D]
-  B -- Yes --> D{OffscreenCanvas\navailable?}
-  D -- No --> E[Parser Worker\n+ Main Thread WebGL2]
-  D -- Yes --> F[Full Worker\nParser + Render Worker]
-```
+`WebTerminal` selects one of three strategies at initialization based on available browser APIs:
 
 | Strategy | Condition | Parser | Renderer |
 |----------|-----------|--------|----------|
-| Full Worker | SAB + OffscreenCanvas | `parser-worker.ts` via WorkerBridge | `render-worker.ts` via RenderBridge |
-| Parser Worker | SAB only | `parser-worker.ts` via WorkerBridge | WebGL2 on main thread |
-| Main Thread | fallback | inline VTParser | Canvas 2D on main thread |
+| **Full Worker** | SAB + OffscreenCanvas available | Web Worker via `WorkerBridge` | OffscreenCanvas Web Worker via `RenderBridge` |
+| **Parser Worker** | SAB available, no OffscreenCanvas | Web Worker via `WorkerBridge` | WebGL2 on main thread |
+| **Main Thread** | No SAB | Main thread `VTParser` | Canvas 2D on main thread |
 
-## Data Flow
-
-The following diagram shows the path from incoming PTY/WebSocket data to pixels on screen in **Full Worker** mode.
-
-```mermaid
-sequenceDiagram
-  participant App as Application
-  participant MT as Main Thread\n(WebTerminal)
-  participant PW as Parser Worker\n(parser-worker.ts)
-  participant SAB as SharedArrayBuffer\n(CellGrid)
-  participant RW as Render Worker\n(render-worker.ts)
-  participant Canvas as OffscreenCanvas
-
-  App->>MT: write(data)
-  MT->>PW: postMessage(data)
-  PW->>SAB: write cells, mark dirty rows
-  PW->>MT: flush message (cursor, title)
-  MT->>RW: postMessage(update cursor)
-  RW->>SAB: read dirty rows
-  RW->>Canvas: WebGL2 draw calls
-```
+The strategy is transparent to callers — `WebTerminal` exposes the same API in all three modes and falls back gracefully if a worker fails to start.
 
 ## SharedArrayBuffer Cell Grid
 
-The `CellGrid` in [`packages/core/src/cell-grid.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/cell-grid.ts) is the central shared data structure:
+The [`CellGrid`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/cell-grid.ts) lives in a `SharedArrayBuffer`, making it accessible from both the parser worker and the render worker with zero-copy semantics.
 
-- Backed by a `SharedArrayBuffer` when cross-origin isolation is active
-- Each cell occupies **2 × Uint32** (8 bytes): one word for the Unicode codepoint and attributes, one for foreground/background RGB
-- A `Uint8Array` dirty-rows bitmap tracks which rows changed since the last render frame
-- Cursor position and visibility are stored in a separate SAB region read by both the parser and render workers
+Each cell is packed into two `Uint32` values:
+- **Word 0** — Unicode codepoint (21 bits) + attribute flags (bold, italic, underline, inverse, strikethrough)
+- **Word 1** — foreground/background color indices or 24-bit RGB flags
+
+Dirty row tracking uses a separate `Uint8Array` inside the SAB. The parser marks rows dirty via `CellGrid.markDirty(row)`; the renderer reads and clears dirty flags each frame to skip unchanged rows.
 
 ## Worker Lifecycle
 
-### Parser Worker (`WorkerBridge`)
+The following diagram shows how data flows from a PTY or WebSocket through the worker pipeline to the canvas.
 
-[`WorkerBridge`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/worker-bridge.ts) manages the `parser-worker.ts` Web Worker:
+```mermaid
+flowchart LR
+  PTY["PTY / WebSocket"] --> WT["WebTerminal\n(main thread)"]
+  WT -->|"write() chunks"| WB["WorkerBridge\n(flow control)"]
+  WB -->|"SAB init + data"| PW["Parser Worker\n(VTParser)"]
+  PW -->|"writes cells"| SAB["SharedArrayBuffer\nCellGrid"]
+  SAB -->|"dirty rows + rAF"| RW["Render Worker\n(WebGL2)"]
+  RW -->|"drawElementsInstanced"| CV["OffscreenCanvas"]
+  SAB -->|"dirty rows + rAF"| MT["Main Thread\n(WebGL2 / Canvas2D)"]
+```
 
-- Sends `init` with the SAB reference (or falls back to Transferable `ArrayBuffer` when SAB is unavailable)
-- Implements **flow control** with configurable high/low watermarks (2 MB / 512 KB by default) to prevent memory exhaustion when PTY output exceeds parse throughput
-- Receives `flush` messages carrying updated cursor state, title changes, and alternate-screen switches
-- Falls back to inline main-thread parsing on worker startup failure
+`WorkerBridge` applies back-pressure using a high-watermark (2 MB) and low-watermark (512 KB) on the write queue so the parser worker never starves the main thread.
 
-### Render Worker (`RenderBridge`)
+## Web Font Loading
 
-[`RenderBridge`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/render-bridge.ts) manages the `render-worker.ts` Web Worker:
+When a custom `fontFamily` is set, `WebTerminal` calls the private `ensureFont` method, which uses the [CSS Font Loading API]((developer.mozilla.org/redacted) (`document.fonts.load`) to load each non-generic font in the family list before the first render.
 
-- Transfers the `HTMLCanvasElement` to the worker as an `OffscreenCanvas` via `transferControlToOffscreen()`
-- Sends lightweight messages for cursor position, selection, theme changes, font changes, and resize events
-- The render worker runs its own `requestAnimationFrame` loop at display refresh rate
-- Receives `frame` messages reporting FPS; errors are reported back via `error` messages and trigger a fallback to main-thread rendering
+If the font finishes loading after the `GlyphAtlas` has already rasterized glyphs with the fallback font, `ensureFont` triggers `setFont`, which recreates the atlas so all glyphs are re-rasterized with the correct typeface. This eliminates persistent Flash of Unstyled Text (FOUT) in terminals that use web fonts such as Fira Code or JetBrains Mono.
 
-### Main Thread Responsibilities
+Generic CSS families (`monospace`, `serif`, `sans-serif`, `system-ui`, etc.) are skipped — they are always available and do not require loading.
 
-With Full Worker mode active, the main thread only:
+## Source References
 
-- Handles keyboard, mouse, and touch events via `InputHandler`
-- Manages the React component lifecycle
-- Relays cursor state changes from the parser worker to the render worker
-- Maintains the accessibility parallel DOM via `AccessibilityManager`
-- Manages the scrollback viewport and scrollbar overlay
+- [`packages/core/src/cell-grid.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/cell-grid.ts) — SharedArrayBuffer cell grid, dirty-row tracking
+- [`packages/web/src/web-terminal.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/web-terminal.ts) — main orchestrator, strategy selection, `ensureFont`
+- [`packages/web/src/worker-bridge.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/worker-bridge.ts) — parser worker lifecycle, flow control
+- [`packages/web/src/render-bridge.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/render-bridge.ts) — OffscreenCanvas render worker manager
+- [`packages/web/src/render-worker.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/render-worker.ts) — dedicated render worker (WebGL2 rAF loop)
