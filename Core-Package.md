@@ -148,13 +148,13 @@ isCombining(0x4e2d); // false
 
 ## Types
 
-[`types.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/types.ts) exports the shared TypeScript interfaces:
+The package exports these shared TypeScript interfaces from `types.ts` and `cell-grid.ts`:
 
 | Type | Fields |
 |------|--------|
 | `CursorState` | `row`, `col`, `visible`, `style`, `wrapPending` |
 | `TerminalOptions` | `cols`, `rows`, `scrollback`, `theme?` |
-| `Theme` | `foreground`, `background`, `cursor`, `cursorAccent`, `selection`, 16 ANSI color slots |
+| `Theme` | `foreground`, `background`, `cursor`, `cursorAccent`, `selectionBackground`, 16 ANSI color slots |
 | `DirtyState` | `NONE` / `PARTIAL` / `FULL` enum |
 | `SelectionState` | `anchor`, `focus` |
 | `SelectionRange` | `startRow`, `startCol`, `endRow`, `endCol` |

@@ -23,7 +23,7 @@ pnpm install
 ```bash
 pnpm test           # Run all tests with Vitest
 pnpm test:watch     # Watch mode
-pnpm dev            # Start the demo app
+pnpm dev            # Start the demo and comparison apps
 pnpm build          # Build all packages
 pnpm lint           # Biome lint check
 pnpm lint:fix       # Auto-fix lint issues

@@ -35,8 +35,8 @@ Cursor, selection, and search-highlight overlays use additional instanced draw c
 
 | Buffer | Floats/instance | Contents |
 |--------|----------------|----------|
-| Background | 6 | `x, y, w, h` + RGBA color |
-| Foreground | 12 | `x, y, cellW, cellH, u, v, glyphW, glyphH` + RGBA color |
+| Background | 6 | Cell position (`x`, `y`) + RGBA color |
+| Foreground | 12 | Cell position (`x`, `y`) + RGBA color + atlas rectangle (`u`, `v`, `textureWidth`, `textureHeight`) + glyph size (`glyphWidth`, `glyphHeight`) |
 
 ## Canvas 2D Renderer
 

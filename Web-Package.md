@@ -123,7 +123,7 @@ term.loadAddon(search);
 
 search.findNext('error', { regex: true, caseSensitive: false });
 search.findPrevious('error');
-search.clearDecorations();
+search.clearSearch();
 ```
 
 ### WebLinksAddon
@@ -133,8 +133,8 @@ Detects URLs in terminal output and makes them clickable.
 ```typescript
 import { WebLinksAddon } from '@next_term/web';
 
-term.loadAddon(new WebLinksAddon((event, uri) => {
-  window.open(uri, '_blank');
+term.loadAddon(new WebLinksAddon((url) => {
+  window.open(url, '_blank');
 }));
 ```
 
