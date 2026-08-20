@@ -26,17 +26,17 @@ flowchart TD
 
 ```tsx
 import { useRef } from 'react';
-import { NativeTerminal, type NativeTerminalHandle } from '`@next_term/native`';
+import { NativeTerminal, type NativeTerminalHandle } from '@next_term/native';
 
 function App() {
-  const ref = useRef(NativeTerminalHandle)(null);
+  const ref = useRef<NativeTerminalHandle>(null);
 
   return (
-    (NativeTerminal
+    <NativeTerminal
       cols={80}
       rows={24}
       fontSize={14}
-      onData={(data) =) pty.write(data)}
+      onData={(data) => pty.write(data)}
       ref={ref}
     />
   );
@@ -55,8 +55,8 @@ ref.current?.write('\x1b[1mHello from native!\x1b[0m\r\n');
 | `fontFamily` | `string` | Font family |
 | `theme` | `Theme` | Color theme |
 | `scrollback` | `number` | Scrollback buffer size |
-| `onData` | `(data: string) => void` | User input callback |
-| `onResize` | `(cols: number, rows: number) => void` | Resize callback |
+| `onData` | `(data: Uint8Array) => void` | User input callback |
+| `onResize` | `(size: { cols: number; rows: number }) => void` | Resize callback |
 | `onRenderCommands` | `(cmds: RenderCommand[]) => void` | Raw render command hook |
 | `style` | `ViewStyle` | React Native style |
 
@@ -93,20 +93,24 @@ Supported attributes: `ATTR_BOLD`, `ATTR_ITALIC`, `ATTR_UNDERLINE`, `ATTR_STRIKE
 | Tap | Focus / place cursor |
 | Long press | Start text selection |
 
-`GestureConfig` allows customizing scroll speed, selection threshold, and tap area size. `GestureState` enum: `IDLE`, `SCROLLING`, `SELECTING`.
+`GestureConfig` supplies callbacks for scroll, tap, double-tap, long-press, pinch, and selection changes. `GestureState` values are `BEGAN`, `ACTIVE`, `END`, and `CANCELLED`.
 
 ## KeyboardHandler
 
 [`KeyboardHandler`](https://github.com/rahulpandita/react-term/blob/main/packages/native/src/input/KeyboardHandler.ts) maps React Native keyboard events to VT escape sequences. It is pure logic with no React Native dependencies.
 
 ```typescript
-const kb = new KeyboardHandler();
+const kb = new KeyboardHandler((data) => pty.write(data));
 kb.setApplicationCursorKeys(true); // DECCKM mode
 
-const seq = kb.handleKeyPress('ArrowUp', {
+const seq = kb.keyToSequence('ArrowUp', {
   ctrl: false, alt: false, shift: false, meta: false,
 });
 // seq = '\x1bOA' (application cursor keys mode)
+
+kb.handleKeyPress('ArrowUp', {
+  ctrl: false, alt: false, shift: false, meta: false,
+}); // Sends the encoded sequence through the constructor callback.
 ```
 
 `KeyModifiers`: `{ ctrl, alt, shift, meta }`.

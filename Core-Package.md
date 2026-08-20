@@ -61,7 +61,7 @@ Each cell occupies **16 bytes** (4 × `Uint32`):
 | Word 0 (bits 0–20) | Unicode codepoint |
 | Word 0 (bits 21–22) | Foreground/background true-color flags |
 | Word 0 (bits 23–30) | Foreground ANSI color index |
-| Word 0 (bit 31) | Dirty flag |
+| Word 0 (bit 31) | Reserved |
 | Word 1 (bits 0–7) | Background ANSI color index |
 | Word 1 (bits 8–15) | Attribute flags: bold, italic, underline, strikethrough, underline style, inverse, and wide-character state |
 | Word 1 (bits 16–31) | Reserved |
@@ -88,7 +88,7 @@ grid.isSpacerCell(row, col);  // true if this is the right-half spacer cell
 
 [`BufferSet`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/buffer.ts) manages the normal screen, alternate screen (DECALTBUF), and scrollback history.
 
-**Scroll optimization**: When the scrollback buffer is full and a line is about to be evicted, `borrowRowBuffer(size)` returns the evicted `Uint32Array` for reuse. `copyRowInto(rowIdx, dest)` fills it in place. This eliminates ~60 K allocations per 5 MB of output and reduces scrollback time by approximately 38%.
+**Scroll optimization**: When the scrollback buffer is full and a line is about to be evicted, `borrowRowBuffer(size)` returns the evicted `Uint32Array` for reuse. `copyRowInto(rowIdx, dest)` fills it in place, reducing allocation pressure during scrollback eviction.
 
 ```typescript
 const bs = new BufferSet(cols, rows, maxScrollback);
