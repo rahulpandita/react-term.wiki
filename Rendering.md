@@ -64,7 +64,7 @@ Wide character handling is consistent with the main-thread renderers: spacer cel
 [`SharedWebGLContext`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/shared-context.ts) allows multiple terminal panes to share a single `WebGL2RenderingContext`, working around Chrome's hard limit of 16 simultaneous WebGL contexts.
 
 - `preserveDrawingBuffer: true` preserves each pane's canvas content after compositing.
-- Per-terminal dirty-row caches prevent full redraws when only one pane changes; at 16 panes this allows ~120 fps.
+- Per-terminal dirty-row caches prevent full redraws when only one pane changes.
 - Wide characters: consistent handling with the standalone `WebGLRenderer` — spacer cells skipped, background instances at 2× width.
 - Software renderer detection: if WebGL2 is backed by a software rasterizer, `SharedWebGLContext` throws to trigger automatic Canvas 2D fallback.
 

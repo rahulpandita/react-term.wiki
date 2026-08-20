@@ -90,7 +90,7 @@ Messages sent to the render worker: `init`, `update` (cursor + selection), `resi
 [`SharedWebGLContext`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/shared-context.ts) enables multiple terminal panes to share a single WebGL2 context, working around Chrome's hard limit of 16 simultaneous contexts.
 
 - `preserveDrawingBuffer: true` keeps each pane's canvas content after compositing.
-- Per-terminal dirty-row caches prevent redundant redraws; at 16 panes this allows ~120 fps.
+- Per-terminal dirty-row caches prevent redundant redraws when only one pane changes.
 - Wide character support mirrors the standalone `WebGLRenderer`: spacer cells skipped, background instances at 2× width.
 - Software renderer detection: if WebGL2 is software-backed, `SharedWebGLContext` throws to trigger automatic Canvas 2D fallback.
 
@@ -116,7 +116,7 @@ Addons are loaded via `WebTerminal.loadAddon(addon)`.
 Provides regex text search across the terminal viewport and scrollback.
 
 ```typescript
-import { SearchAddon } from '`@next_term/web`';
+import { SearchAddon } from '@next_term/web';
 
 const search = new SearchAddon();
 term.loadAddon(search);
@@ -131,7 +131,7 @@ search.clearDecorations();
 Detects URLs in terminal output and makes them clickable.
 
 ```typescript
-import { WebLinksAddon } from '`@next_term/web`';
+import { WebLinksAddon } from '@next_term/web';
 
 term.loadAddon(new WebLinksAddon((event, uri) => {
   window.open(uri, '_blank');
@@ -143,7 +143,7 @@ term.loadAddon(new WebLinksAddon((event, uri) => {
 Automatically resizes the terminal columns and rows to fill its container.
 
 ```typescript
-import { FitAddon } from '`@next_term/web`';
+import { FitAddon } from '@next_term/web';
 
 const fit = new FitAddon();
 term.loadAddon(fit);

@@ -58,7 +58,7 @@ ref.current?.write('\x1b[1mHello from native!\x1b[0m\r\n');
 | `onData` | `(data: Uint8Array) => void` | User input callback |
 | `onResize` | `(size: { cols: number; rows: number }) => void` | Resize callback |
 | `onRenderCommands` | `(cmds: RenderCommand[]) => void` | Raw render command hook |
-| `style` | `ViewStyle` | React Native style |
+| `style` | `Record<string, unknown>` | React Native style object |
 
 ### NativeTerminalHandle
 

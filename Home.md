@@ -19,24 +19,24 @@ react-term is a modern terminal emulator library for React and React Native. VT 
 Install the packages:
 
 ```bash
-npm install `@next_term/react` `@next_term/web`
+npm install @next_term/react @next_term/web
 ```
 
 Embed a terminal in a React app:
 
 ```tsx
 import { useRef } from 'react';
-import { Terminal, type TerminalHandle } from '`@next_term/react`';
+import { Terminal, type TerminalHandle } from '@next_term/react';
 
 function App() {
-  const termRef = useRef(TerminalHandle)(null);
+  const termRef = useRef<TerminalHandle>(null);
 
   return (
-    (Terminal
+    <Terminal
       cols={80}
       rows={24}
       fontSize={14}
-      onData={(data) =) socket.send(data)}
+      onData={(data) => socket.send(data)}
       ref={termRef}
     />
   );

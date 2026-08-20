@@ -39,7 +39,7 @@ Path aliases:
 - `@next_term/core` → `packages/core/src/index.ts`
 - `@next_term/web` → `packages/web/src/index.ts`
 
-To add tests, create a `*.test.ts` file in the appropriate `__tests__/` directory and import via the package alias (e.g., `import { wcwidth } from '`@next_term/core`'`).
+To add tests, create a `*.test.ts` file in the appropriate `__tests__/` directory and import via the package alias (e.g., `import { wcwidth } from '@next_term/core'`).
 
 ## Code Style
 

@@ -12,19 +12,19 @@ This guide covers installing react-term, configuring cross-origin isolation for 
 For a React (web) project:
 
 ```bash
-npm install `@next_term/react` `@next_term/web`
+npm install @next_term/react @next_term/web
 # or
-pnpm add `@next_term/react` `@next_term/web`
+pnpm add @next_term/react @next_term/web
 # or
-yarn add `@next_term/react` `@next_term/web`
+yarn add @next_term/react @next_term/web
 ```
 
 For a React Native project:
 
 ```bash
-npm install `@next_term/native` `@next_term/core`
+npm install @next_term/native @next_term/core
 # Peer dependencies:
-npm install `@shopify/react-native-skia` react-native-gesture-handler
+npm install @shopify/react-native-skia react-native-gesture-handler
 ```
 
 ## Configuration
@@ -92,11 +92,11 @@ The `onData` callback fires whenever the user types or pastes. Forward the data 
 
 ```tsx
 import { useRef, useEffect } from 'react';
-import { Terminal, type TerminalHandle } from '`@next_term/react`';
+import { Terminal, type TerminalHandle } from '@next_term/react';
 
 function PtyTerminal() {
-  const ref = useRef(TerminalHandle)(null);
-  const socket = useRef(WebSocket)();
+  const ref = useRef<TerminalHandle>(null);
+  const socket = useRef<WebSocket | null>(null);
 
   useEffect(() => {
     socket.current = new WebSocket('wss://yourserver/pty');
@@ -112,11 +112,11 @@ function PtyTerminal() {
   }, []);
 
   return (
-    (Terminal
+    <Terminal
       cols={80}
       rows={24}
       autoFit={true}
-      onData={(data) =) socket.current?.send(data)}
+      onData={(data) => socket.current?.send(data)}
       onResize={(cols, rows) => {
         socket.current?.send(JSON.stringify({ type: 'resize', cols, rows }));
       }}

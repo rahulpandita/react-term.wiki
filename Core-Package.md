@@ -6,12 +6,11 @@ classDiagram
   class CellGrid {
     +SharedArrayBuffer data
     +SharedArrayBuffer dirtyRows
-    +setCell(row, col, cp, attrs)
+    +setCell(row, col, codepoint, fgIndex, bgIndex, attrs, fgIsRGB, bgIsRGB, fgRGB, bgRGB)
     +isWide(row, col) bool
     +isSpacerCell(row, col) bool
     +markDirty(row)
     +rotateUp()
-    +extractText(row) string
   }
   class Buffer {
     +CellGrid grid
@@ -75,9 +74,12 @@ const grid = new CellGrid(cols, rows);
 worker.postMessage({ sab: grid.getBuffer() });
 
 // Read and write cells
-grid.setCell(row, col, codepoint, attrs);
+grid.setCell(row, col, codepoint, fgIndex, bgIndex, attrs);
 grid.isWide(row, col);        // true if this is the left cell of a wide character
 grid.isSpacerCell(row, col);  // true if this is the right-half spacer cell
+
+// Extract text from a rectangular selection range
+extractText(grid, startRow, startCol, endRow, endCol);
 ```
 
 **Circular scroll**: `rotateUp()` advances the row-origin pointer in O(1) time — no data is copied. Workers sharing the same SAB see the rotation immediately.
@@ -120,7 +122,7 @@ bs.activateNormal();    // Return to normal screen
 [`wcwidth.ts`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/wcwidth.ts) provides Unicode 15.1 character-width lookup. Both `wcwidth` and `isCombining` are exported from `@next_term/core`.
 
 ```typescript
-import { wcwidth, isCombining } from '`@next_term/core`';
+import { wcwidth, isCombining } from '@next_term/core';
 
 wcwidth(0x0041);    // 1 — 'A' (normal ASCII)
 wcwidth(0x4e2d);    // 2 — '中' (CJK Unified Ideograph)

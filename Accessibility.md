@@ -9,18 +9,18 @@ react-term includes a built-in accessibility layer that maintains a parallel DOM
 A visually hidden `role="grid"` element mirrors the full terminal viewport:
 
 ```html
-(div
+<div
   role="grid"
   aria-label="Terminal"
   style="position:absolute; clip:rect(0 0 0 0); opacity:0; pointer-events:none;"
-)
-  (div role="row")
+>
+  <div role="row">
     <span role="gridcell">ls -la</span>
     <span role="gridcell"> </span>
     
-  (/div)
+  </div>
   
-(/div)
+</div>
 ```
 
 The element is positioned absolutely with a zero-size clipping rect and `opacity: 0` so it does not affect visual layout but remains traversable in the accessibility tree.
@@ -30,9 +30,9 @@ The element is positioned absolutely with a zero-size clipping rect and `opacity
 A separate `role="log"` / `aria-live="polite"` live region announces newly printed terminal output to screen readers without requiring keyboard focus on individual cells:
 
 ```html
-(div role="log" aria-live="polite" aria-atomic="false")
+<div role="log" aria-live="polite" aria-atomic="false">
   
-(/div)
+</div>
 ```
 
 ## Throttling

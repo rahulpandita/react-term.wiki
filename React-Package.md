@@ -48,13 +48,14 @@ function MyTerminal() {
 | `renderMode` | `'auto' \| 'offscreen' \| 'main'` | `'auto'` | Main-thread or OffscreenCanvas rendering |
 | `renderer` | `'auto' \| 'webgl' \| 'canvas2d'` | `'auto'` | Renderer backend selection |
 | `useWorker` | `boolean` | auto-detect | Enable off-main-thread parser |
+| `scrollInputMode` | `'terminal' \| 'page'` | `'terminal'` | Choose whether wheel and touch-pan gestures scroll terminal history or the ancestor page |
 | `sharedContext` | `SharedContext` | — | Shared WebGL2 or Canvas2D context for multi-pane |
 | `paneId` | `string` | — | Pane identifier when using shared context |
 
 ### TerminalHandle (Imperative Ref)
 
 ```typescript
-const ref = useRef(TerminalHandle)(null);
+const ref = useRef<TerminalHandle>(null);
 
 ref.current?.write('\x1b[32mgreen text\x1b[0m\r\n');
 ref.current?.resize(120, 40);
