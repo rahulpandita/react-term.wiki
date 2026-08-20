@@ -117,7 +117,7 @@ function PtyTerminal() {
       rows={24}
       autoFit={true}
       onData={(data) => socket.current?.send(data)}
-      onResize={(cols, rows) => {
+      onResize={({ cols, rows }) => {
         socket.current?.send(JSON.stringify({ type: 'resize', cols, rows }));
       }}
       ref={ref}

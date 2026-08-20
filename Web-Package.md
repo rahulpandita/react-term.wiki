@@ -15,7 +15,7 @@ const term = new WebTerminal({
   theme: myTheme,
   useWorker: true,
   onData: (data) => socket.send(data),
-  onResize: (cols, rows) => pty.resize(cols, rows),
+  onResize: ({ cols, rows }) => pty.resize(cols, rows),
   onTitleChange: (title) => (document.title = title),
 });
 

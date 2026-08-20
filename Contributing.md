@@ -43,7 +43,7 @@ To add tests, create a `*.test.ts` file in the appropriate `__tests__/` director
 
 ## Code Style
 
-Formatting and linting are enforced by [Biome]((biomejs.dev/redacted), configured in [`biome.json`](https://github.com/rahulpandita/react-term/blob/main/biome.json). Biome runs automatically on staged files via lint-staged.
+Formatting and linting are enforced by [Biome](https://biomejs.dev/), configured in [`biome.json`](https://github.com/rahulpandita/react-term/blob/main/biome.json). Biome runs automatically on staged files via lint-staged.
 
 - TypeScript strict mode; all public APIs must be typed.
 - Comments only where the code is non-obvious.
