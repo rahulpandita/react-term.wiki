@@ -54,15 +54,19 @@ classDiagram
 
 [`CellGrid`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/cell-grid.ts) is the low-level terminal display buffer backed by `SharedArrayBuffer`. It can be shared across Web Workers with zero-copy access via `getBuffer()`, which returns the underlying SAB.
 
-Each cell occupies **8 bytes** (2 × `Uint32`):
+Each cell occupies **16 bytes** (4 × `Uint32`):
 
 | Word | Content |
 |------|---------|
-| Word 0 | Unicode codepoint |
-| Word 1 (bits 0–7) | Foreground ANSI color index |
-| Word 1 (bits 8–14) | Attribute flags: bold, italic, underline, blink, strikethrough, inverse |
-| Word 1 (bit 15) | `ATTR_WIDE` — set on the left cell of a 2-column character |
+| Word 0 (bits 0–20) | Unicode codepoint |
+| Word 0 (bits 21–22) | Foreground/background true-color flags |
+| Word 0 (bits 23–30) | Foreground ANSI color index |
+| Word 0 (bit 31) | Dirty flag |
+| Word 1 (bits 0–7) | Background ANSI color index |
+| Word 1 (bits 8–15) | Attribute flags: bold, italic, underline, strikethrough, underline style, inverse, and wide-character state |
 | Word 1 (bits 16–31) | Reserved |
+| Word 2 | Foreground RGB value when true color is enabled |
+| Word 3 | Background RGB value when true color is enabled |
 
 ```typescript
 const grid = new CellGrid(cols, rows);

@@ -19,9 +19,11 @@ The `renderMode` prop on `Terminal` (or the `renderer` option on `WebTerminal`) 
 
 [`WebGLRenderer`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/webgl-renderer.ts) achieves high throughput through instanced rendering.
 
-**Draw calls per frame**: exactly 2.
+**Primary grid passes per frame**: 2.
 1. **Background pass** — one instanced draw renders all cell backgrounds as colored rectangles.
 2. **Foreground pass** — one instanced draw renders all glyphs from a shared atlas texture.
+
+Cursor, selection, and search-highlight overlays use additional instanced draw calls when present.
 
 **Glyph atlas**: glyphs are rasterized lazily into an alpha-only `OffscreenCanvas`-backed texture. Atlas entries are keyed by `(codepoint, bold, italic)`. Each glyph is rasterized once.
 

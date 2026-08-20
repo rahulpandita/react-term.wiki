@@ -3,7 +3,7 @@ react-term is a modern terminal emulator library for React and React Native. VT 
 ## Features
 
 - **Off-main-thread VT parser** — Web Worker + SharedArrayBuffer cell grid; the main thread handles only DOM events
-- **WebGL2 renderer** — instanced rendering, 2 draw calls per frame, alpha-only glyph atlas
+- **WebGL2 renderer** — two primary instanced grid passes, alpha-only glyph atlas, and separate overlays
 - **Canvas 2D fallback** — universal renderer for browsers without WebGL2 or OffscreenCanvas
 - **Full-worker rendering** — OffscreenCanvas render worker; zero main-thread paint work
 - **React Native support** — React Native Skia renderer, touch gestures, hardware keyboard

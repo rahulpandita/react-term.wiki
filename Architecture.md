@@ -33,9 +33,11 @@ flowchart LR
 
 The [`CellGrid`](https://github.com/rahulpandita/react-term/blob/main/packages/core/src/cell-grid.ts) is the shared state between all threads. It is backed by a `SharedArrayBuffer` so both the parser worker and the render worker can access terminal state without serialization.
 
-Each cell is stored as 2 × `Uint32` (8 bytes):
-- **Word 0**: Unicode codepoint
-- **Word 1**: attributes — color, bold/italic/underline/inverse flags, and `ATTR_WIDE` (bit 15) for wide characters
+Each cell is stored as 4 × `Uint32` (16 bytes):
+- **Word 0**: Unicode codepoint, true-color flags, foreground ANSI index, and the dirty flag
+- **Word 1**: background ANSI index and text attributes, including bold, italic, underline, strikethrough, inverse, and wide-character state
+- **Word 2**: foreground RGB value when true color is enabled
+- **Word 3**: background RGB value when true color is enabled
 
 A second `SharedArrayBuffer` (`dirtyRows`) tracks which rows need repainting. The parser marks rows dirty after writing cells; the renderer reads and clears dirty bits each frame.
 

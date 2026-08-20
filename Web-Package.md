@@ -79,7 +79,7 @@ Messages sent to the render worker: `init`, `update` (cursor + selection), `resi
 
 [`WebGLRenderer`](https://github.com/rahulpandita/react-term/blob/main/packages/web/src/webgl-renderer.ts) is the high-performance renderer using WebGL2 instanced rendering.
 
-- **2 draw calls per frame**: one for background rectangles, one for foreground glyphs.
+- **2 primary grid passes per frame**: one for background rectangles and one for foreground glyphs; cursor, selection, and search-highlight overlays draw separately when present.
 - **Alpha-only glyph atlas**: glyphs are rasterized lazily into an `OffscreenCanvas`-backed texture, keyed by `(codepoint, bold, italic)`.
 - **Wide character support**: spacer cells are skipped; the background instance for a wide character spans `2 × cellWidth`; the glyph instance is rendered at double width.
 - **`hexToFloat4`**: accepts any CSS color expression (`#rrggbb`, `#rgb`, `rgb()`, `rgba()`, `hsl()`, `oklch()`, named colors) via a 1×1 `OffscreenCanvas` color-parsing trick that works inside workers.
